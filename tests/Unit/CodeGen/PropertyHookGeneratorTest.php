@@ -10,6 +10,7 @@ use Rephper\Application\PhpFileGenerator;
 use Rephper\CodeGen\SourceGenerationException;
 use Rephper\Ir\Document;
 use Rephper\Ir\Reader;
+use Rephper\Tests\Support\FixtureSets;
 use Rephper\Tests\Support\Process;
 
 final class PropertyHookGeneratorTest extends TestCase
@@ -1202,7 +1203,7 @@ PHP;
     {
         $this->assertGenerationFails(
             $this->document('PHP/8.4/PropertyHookParentUnsupported.json'),
-            'property hook AndChild::$value::set: INIT_PARENT_PROPERTY_HOOK_CALL at opline 1, line 15: parent property hook call does not finish in this block',
+            'property hook NullChild::$value::set: INIT_PARENT_PROPERTY_HOOK_CALL at opline 1, line 31: parent property hook call does not finish in this block',
         );
     }
 
@@ -1265,7 +1266,7 @@ PHP;
     {
         $version = Process::run(['php8.4', '-n', '-r', 'echo PHP_VERSION;']);
         $this->assertSame(0, $version['exit'], $version['stderr']);
-        $this->assertSame('8.4.27', $version['stdout']);
+        $this->assertTrue(FixtureSets::releaseIsSupported($version['stdout']), 'Unsupported PHP ' . $version['stdout']);
 
         $source = <<<'PHP'
 <?php

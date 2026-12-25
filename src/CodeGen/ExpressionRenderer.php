@@ -61,6 +61,8 @@ final class ExpressionRenderer
         '!=' => [30, 'none'],
         '===' => [30, 'none'],
         '!==' => [30, 'none'],
+        '&&' => [20, 'left'],
+        '||' => [15, 'left'],
     ];
 
     /** @var array<string, int> */

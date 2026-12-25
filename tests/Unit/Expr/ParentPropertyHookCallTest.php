@@ -19,6 +19,7 @@ use Rephper\Expr\ReturnValue;
 use Rephper\Ir\Document;
 use Rephper\Ir\OpArray;
 use Rephper\Ir\Reader;
+use Rephper\Tests\Support\FixtureSets;
 use Rephper\Tests\Support\Process;
 
 final class ParentPropertyHookCallTest extends TestCase
@@ -102,14 +103,25 @@ final class ParentPropertyHookCallTest extends TestCase
         $this->assertLessThan($assignment->opline, $assignment->value->opline);
     }
 
+    public function testParentSetKeepsShortCircuitArgument(): void
+    {
+        $document = $this->document('PHP/8.4/PropertyHookParentUnsupported.json');
+        $opArray = $this->opArray($document, 'AndChild', '$value::set');
+        $result = (new Reconstructor())->reconstruct($opArray, (new Builder())->build($opArray));
+        $this->assertSame([], $result->diagnostics);
+        $call = $result->blockStartingAt(4)->expressions[0]->value;
+        $this->assertInstanceOf(ParentPropertyHookCall::class, $call);
+        $this->assertInstanceOf(Binary::class, $call->arguments[0]->value);
+        $this->assertSame('&&', $call->arguments[0]->value->operator);
+    }
+
     public function testUnsupportedParentHookSequencesFailClosed(): void
     {
         $version = Process::run(['php8.4', '-n', '-r', 'echo PHP_VERSION;']);
         $this->assertSame(0, $version['exit'], $version['stderr']);
-        $this->assertSame('8.4.27', $version['stdout']);
+        $this->assertTrue(FixtureSets::releaseIsSupported($version['stdout']), 'Unsupported PHP ' . $version['stdout']);
 
         $expected = [
-            'AndChild' => 'parent property hook call does not finish in this block',
             'NullChild' => 'parent property hook call does not finish in this block',
             'MatchChild' => 'parent property hook call was interrupted by MATCH',
             'OtherChild' => 'parent property hook call was interrupted by CHECK_FUNC_ARG',

@@ -8,12 +8,14 @@ final class Graph
 {
     /**
      * @param list<Block> $blocks
+     * @param array<int, int> $shortCircuits Folded jump oplines mapped to their BOOL oplines.
      */
     public function __construct(
         public readonly int $opArrayId,
         public readonly ?string $name,
         public readonly string $kind,
         public readonly array $blocks,
+        public readonly array $shortCircuits = [],
     ) {
     }
 

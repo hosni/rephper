@@ -81,6 +81,14 @@ final class ExporterTest extends TestCase
                 $this->assertStringContainsString($snippet, $dump, $relative . ' is missing ' . $snippet);
             }
 
+            // PHP 8.4.28 sets MATCH_ERROR's extended value to 1 for both
+            // matches without a default. Verify it before sharing the 8.4 snapshots.
+            $matchFlag = $relative === 'Common/MatchExpressions.php' && FixtureSets::atLeast($release, '8.4.28');
+            if ($matchFlag) {
+                $dump = preg_replace('/^(\d+ MATCH_ERROR [^\n]* ext=)1$/m', '${1}-', $dump, -1, $count);
+                $this->assertSame(2, $count, 'Expected both MATCH_ERROR instructions to have ext=1.');
+            }
+
             $expectedFile = FixtureSets::expected($root, $release, $fixture, '.txt');
             if (getenv('REPHPER_UPDATE_EXPECTED') === '1') {
                 $this->writeExpected($expectedFile, $dump);
@@ -96,6 +104,16 @@ final class ExporterTest extends TestCase
             $this->assertFixtureIr($relative, $decoded);
 
             $normalized = $this->normalizeIr($irRaw, $fixture, $release);
+            if ($matchFlag) {
+                $normalized = preg_replace(
+                    '/("opcode": "MATCH_ERROR",(?:(?!"opcode":)[\s\S])*?"extended_value": )1\b/',
+                    '${1}0',
+                    $normalized,
+                    -1,
+                    $count,
+                );
+                $this->assertSame(2, $count, 'Expected both MATCH_ERROR instructions to have extended_value 1.');
+            }
             $irExpected = FixtureSets::expected($root, $release, $fixture, '.json');
             if (getenv('REPHPER_UPDATE_EXPECTED') === '1') {
                 $this->writeExpected($irExpected, $normalized);

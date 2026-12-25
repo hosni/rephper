@@ -7,6 +7,7 @@ namespace Rephper\Tests\Integration;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Rephper\Application\OpArrayPipeline;
+use Rephper\Application\PhpFileGenerator;
 use Rephper\CodeGen\PhpSourceGenerator;
 use Rephper\CodeGen\SourceGenerationException;
 use Rephper\Ir\Document;
@@ -27,6 +28,68 @@ final class SourceGeneratorTest extends TestCase
         $this->assertStringNotContainsString("?>", $source);
         $this->assertStringNotContainsString("\r", $source);
         $this->lint($source);
+    }
+
+    public function testShortCircuitEvaluationSurvivesAFileRoundTrip(): void
+    {
+        $php = getenv('REPHPER_PHP') ?: PHP_BINARY;
+        $extension = getenv('REPHPER_EXTENSION') ?: dirname(__DIR__, 2) . '/extension/modules/rephper.so';
+        if (!is_file($extension)) {
+            $this->markTestSkipped('Rephper extension is not built.');
+        }
+
+        $source = <<<'PHP'
+<?php
+function logical($a, $b, $c, $d)
+{
+    $a && recordHit(1);
+    $b || recordHit(2);
+    $x = ($a || $b) && ($c || $d);
+    if ($x && recordHit(3)) {
+        return $a || $b && recordHit(4);
+    }
+    return $a && ($b || $c) && $d;
+}
+
+function repeatWhile($a, $n)
+{
+    $i = 0;
+    while ($a && $i < $n) {
+        $i += 1;
+    }
+    return $i;
+}
+PHP;
+        $runner = <<<'PHP'
+function recordHit($n) { echo $n; return true; }
+foreach (range(0, 15) as $bits) {
+    var_dump(logical($bits & 1, $bits & 2, $bits & 4, $bits & 8));
+}
+var_dump(repeatWhile(false, 2), repeatWhile(true, 2));
+PHP;
+
+        $file = tempnam(sys_get_temp_dir(), 'rephper-logical-');
+        $ir = tempnam(sys_get_temp_dir(), 'rephper-ir-');
+        try {
+            file_put_contents($file, $source);
+            $compile = Process::run(['env', 'REPHPER_IR=' . $ir, $php, '-n', '-d', 'zend_extension=' . $extension, '-l', $file]);
+            $this->assertSame(0, $compile['exit'], $compile['stderr']);
+            $generated = (new PhpFileGenerator())->generate((new Reader())->readFile($ir));
+            $this->assertStringContainsString('($a || $b) && ($c || $d)', $generated);
+            $this->assertStringContainsString('while ($a && $i < $n)', $generated);
+
+            $outputs = [];
+            foreach ([$source, $generated] as $program) {
+                file_put_contents($file, $program . "\n" . $runner);
+                $run = Process::run([$php, '-n', $file]);
+                $this->assertSame(0, $run['exit'], $run['stdout'] . $run['stderr']);
+                $outputs[] = $run['stdout'];
+            }
+            $this->assertSame($outputs[0], $outputs[1], $generated);
+        } finally {
+            unlink($file);
+            unlink($ir);
+        }
     }
 
     public function testScalarBodyKeepsLiteralValues(): void
@@ -67,7 +130,7 @@ final class SourceGeneratorTest extends TestCase
             'Common/Scalars.json' => ['scale', 'main'],
             'Common/Expressions.json' => ['arithmetic', 'precedence', 'strings', 'calledSideEffect'],
             'Common/Calls.json' => ['namedArgs', 'unpacked', 'referenced', 'callsByReference'],
-            'Common/Conditionals.json' => ['plainIf', 'ifElseIf', 'nestedIf'],
+            'Common/Conditionals.json' => ['plainIf', 'ifElseIf', 'nestedIf', 'andCond', 'orCond'],
             'Common/WhileDo.json' => ['emptyWhile', 'emptyDo'],
             'Common/ForLoops.json' => ['check', 'step'],
             'Common/ForeachLoops.json' => ['simple', 'withKey', 'breakTwo'],

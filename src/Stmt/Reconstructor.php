@@ -6,6 +6,7 @@ namespace Rephper\Stmt;
 
 use Rephper\Cfg\Graph;
 use Rephper\Expr\Assignment;
+use Rephper\Expr\Binary;
 use Rephper\Expr\Diagnostic;
 use Rephper\Expr\Expression;
 use Rephper\Expr\FunctionCall;
@@ -88,6 +89,7 @@ final class Reconstructor
     {
         if (
             $expression instanceof Assignment
+            || ($expression instanceof Binary && in_array($expression->operator, ['&&', '||'], true))
             || $expression instanceof PropertyAssignment
             || $expression instanceof FunctionCall
             || $expression instanceof ParentPropertyHookCall

@@ -2496,6 +2496,9 @@ final class LoopStructurer
             if ($this->exceptions !== null && $this->exceptions->keeps($instruction)) {
                 continue;
             }
+            if (isset($this->graph->shortCircuits[$instruction->index])) {
+                continue;
+            }
             $reason = self::REFUSED[$instruction->opcode] ?? null;
             if ($reason !== null) {
                 $this->fail($block, $instruction, $reason);

@@ -233,7 +233,7 @@ PHP, $this->generate('Common/Functions.json'));
             'conditional' => ['Common/FunctionConditional.json', 'function hidden is nested or conditional'],
             'nested' => ['Common/FunctionNested.json', 'function inner is nested or conditional'],
             'const' => ['Common/FileConstant.json', 'const declaration in the main script is not supported'],
-            'unreconstructed body' => ['Common/Expressions.json', 'Cannot generate PHP for function'],
+            'unreconstructed body' => ['Common/Expressions.json', 'Cannot generate PHP for STRLEN at opline 2'],
         ];
     }
 

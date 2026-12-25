@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Rephper\Expr;
 
-use Rephper\Cfg\Block;
 use Rephper\Cfg\Graph;
 use Rephper\Ir\Instruction;
 use Rephper\Ir\Literal as IrLiteral;
@@ -12,10 +11,10 @@ use Rephper\Ir\OpArray;
 use Rephper\Ir\Operand;
 
 /**
- * Reconstructs expressions inside one basic block at a time.
+ * Reconstructs expressions from basic blocks and short-circuit branches.
  *
- * Temporary slots do not carry across blocks. A value defined on another path
- * stays unresolved instead of being copied from a different block.
+ * Only validated short-circuit regions share temporary slots across blocks.
+ * A value defined on another path stays unresolved.
  * MatchReconstructor then rebuilds a jump-table match whose arms meet again
  * after the branch. Blocks that contain no MATCH are unchanged.
  */
@@ -127,10 +126,59 @@ final class Reconstructor
             );
         }
 
+        $pairs = $graph->shortCircuits ?: ShortCircuit::pairs($opArray, $graph);
+        $continuations = [];
+        foreach ($pairs as $jump => $bool) {
+            $continuations[$jump + 1] = $continuations[$bool + 1] = true;
+        }
+
+        $lastRead = $pairs === [] ? [] : $this->lastTemporaryReads($opArray);
         $blocks = [];
         $this->diagnostics = [];
+        $operands = [];
         foreach ($graph->blocks as $block) {
-            $blocks[] = $this->block($opArray, $block);
+            if (!isset($continuations[$block->start])) {
+                $this->defined = $this->pending = $this->calls = [];
+            }
+            $this->roots = [];
+            $this->blockId = $block->id;
+            $this->skipIndex = -1;
+
+            foreach ($block->instructions as $instruction) {
+                $index = $instruction->index;
+                if ($index === $this->skipIndex) {
+                    $this->skipIndex = -1;
+                    continue;
+                }
+                $before = count($this->roots);
+                if (isset($pairs[$index])) {
+                    $left = $this->value($opArray, $instruction, $instruction->op1);
+                    // Only the resulting boolean escapes the conditional right operand.
+                    $operands[$pairs[$index]] = [$instruction, $left, $this->defined, $this->pending, $this->calls];
+                    $this->defined = $this->pending = $this->calls = [];
+                } elseif (isset($operands[$index])) {
+                    $right = $this->value($opArray, $instruction, $instruction->op1);
+                    if ($this->pending !== [] || $this->calls !== []) {
+                        throw new ExpressionException('Incomplete short-circuit operand at opline ' . $index);
+                    }
+                    [$jump, $left, $this->defined, $this->pending, $this->calls] = $operands[$index];
+                    unset($operands[$index]);
+                    $used = ($lastRead[$instruction->result->index] ?? -1) > $index;
+                    $this->logical($instruction, $jump, $left, $right, $used);
+                } else {
+                    $this->instruction($opArray, $instruction);
+                }
+                if ($operands !== [] && count($this->roots) !== $before) {
+                    throw new ExpressionException('Unexpected statement inside short-circuit operand at opline ' . $index);
+                }
+            }
+            if (!isset($continuations[$block->end])) {
+                $this->abandonCalls($opArray, 'function call does not finish in this block');
+                foreach ($this->pending as $slot) {
+                    $this->roots[] = $this->defined[$slot];
+                }
+            }
+            $blocks[] = new BlockExpressions($block->id, $block->start, $block->end, $this->roots);
         }
 
         return (new MatchReconstructor())->reconstruct(
@@ -140,28 +188,41 @@ final class Reconstructor
         );
     }
 
-    private function block(OpArray $opArray, Block $block): BlockExpressions
+    /** @return array<int, int> Last read opline by temporary slot. */
+    private function lastTemporaryReads(OpArray $opArray): array
     {
-        $this->defined = [];
-        $this->pending = [];
-        $this->roots = [];
-        $this->calls = [];
-        $this->blockId = $block->id;
-        $this->skipIndex = -1;
-
-        foreach ($block->instructions as $instruction) {
-            if ($instruction->index === $this->skipIndex) {
-                $this->skipIndex = -1;
-                continue;
+        $reads = [];
+        foreach ($opArray->instructions as $instruction) {
+            foreach ([$instruction->op1, $instruction->op2] as $operand) {
+                if ($operand->kind === 'tmp') {
+                    $reads[$operand->index] = $instruction->index;
+                }
             }
-            $this->instruction($opArray, $instruction);
-        }
-        $this->abandonCalls($opArray, 'function call does not finish in this block');
-        foreach ($this->pending as $slot) {
-            $this->roots[] = $this->defined[$slot];
         }
 
-        return new BlockExpressions($block->id, $block->start, $block->end, $this->roots);
+        return $reads;
+    }
+
+    private function logical(
+        Instruction $bool,
+        Instruction $jump,
+        Expression $left,
+        Expression $right,
+        bool $used,
+    ): void {
+        $binary = new Binary(
+            $jump->index,
+            $jump->line,
+            $jump->opcode === 'JMPZ_EX' ? '&&' : '||',
+            $left,
+            $right,
+        );
+        if ($used) {
+            $this->store($bool, $binary);
+        } else {
+            // Preserve side effects before any following statement in the join.
+            $this->roots[] = $binary;
+        }
     }
 
     private function instruction(OpArray $opArray, Instruction $instruction): void

@@ -86,7 +86,7 @@ final class ReconstructorTest extends TestCase
         $this->assertBinary($this->assignmentNamed($expressions, 'result', 5)->value, '<=', '$b', '$a');
     }
 
-    public function testBooleanNotIsUnaryAndShortCircuitStaysInSeparateBlocks(): void
+    public function testBooleanNotIsUnaryAndShortCircuitAssignmentsUseBothOperands(): void
     {
         $result = $this->reconstruct('booleans');
         $not = $result->blockStartingAt(0)?->expressions;
@@ -96,25 +96,47 @@ final class ReconstructorTest extends TestCase
         $this->assertSame('!', $assignment->value->operator);
         $this->assertVariable($assignment->value->operand, 'a');
 
-        $cast = $result->blockStartingAt(5)?->expressions[0] ?? null;
-        $this->assertInstanceOf(Unary::class, $cast);
-        $this->assertSame('bool', $cast->operator);
-        $this->assertVariable($cast->operand, 'b');
-
-        $join = $result->blockStartingAt(6)?->expressions[0] ?? null;
-        $this->assertInstanceOf(Assignment::class, $join);
-        $this->assertInstanceOf(Unresolved::class, $join->value);
-        $this->assertSame('tmp', $join->value->kind);
-        $this->assertSame(2, $join->value->index);
-
-        $kinds = array_map(static fn ($diagnostic) => $diagnostic->kind . ' ' . $diagnostic->opcode, $result->diagnostics);
-        $this->assertContains('unsupported JMPZ_EX', $kinds);
-        $this->assertContains('unsupported JMPNZ_EX', $kinds);
-        $this->assertContains('unresolved ASSIGN', $kinds);
-        foreach ($result->diagnostics as $diagnostic) {
-            $this->assertNotSame('', $diagnostic->blockId);
-            $this->assertGreaterThanOrEqual(0, $diagnostic->line);
+        $this->assertSame([], $result->blockStartingAt(5)?->expressions);
+        $this->assertSame([], $result->blockStartingAt(8)?->expressions);
+        foreach ([6 => '&&', 9 => '||'] as $start => $operator) {
+            $join = $result->blockStartingAt($start)?->expressions[0] ?? null;
+            $this->assertInstanceOf(Assignment::class, $join);
+            $this->assertBinary($join->value, $operator, '$a', '$b');
         }
+        $this->assertSame([], $result->diagnostics);
+    }
+
+    public function testMismatchedBooleanResultDoesNotCrossTheJoin(): void
+    {
+        $document = $this->mutated(static function (array $data): array {
+            foreach ($data['op_arrays'] as &$opArray) {
+                if ($opArray['name'] === 'booleans') {
+                    $opArray['instructions'][5]['result']['index'] = 0;
+                }
+            }
+
+            return $data;
+        });
+        $result = $this->reconstruct('booleans', $document);
+        $this->assertInstanceOf(Unresolved::class, $result->blockStartingAt(6)->expressions[0]->value);
+        $this->assertContains('JMPZ_EX', array_column($result->diagnostics, 'opcode'));
+        $this->assertBinary($result->blockStartingAt(9)->expressions[0]->value, '||', '$a', '$b');
+    }
+
+    public function testExtraJumpIntoRightOperandPreventsFolding(): void
+    {
+        $document = $this->mutated(static function (array $data): array {
+            foreach ($data['op_arrays'] as &$opArray) {
+                if ($opArray['name'] === 'booleans') {
+                    $opArray['instructions'][7]['op2']['target'] = 5;
+                }
+            }
+
+            return $data;
+        });
+        $result = $this->reconstruct('booleans', $document);
+        $this->assertInstanceOf(Unresolved::class, $result->blockStartingAt(6)->expressions[0]->value);
+        $this->assertContains('JMPZ_EX', array_column($result->diagnostics, 'opcode'));
     }
 
     public function testNestedAdditionAndCompoundAssignment(): void

@@ -456,6 +456,9 @@ final class ConditionalStructurer
     private function refuse(Block $block): void
     {
         foreach ($block->instructions as $instruction) {
+            if (isset($this->graph->shortCircuits[$instruction->index])) {
+                continue;
+            }
             $reason = self::REFUSED[$instruction->opcode] ?? null;
             if ($reason !== null) {
                 $this->fail($block, $instruction, $reason);

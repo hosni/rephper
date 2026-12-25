@@ -8,6 +8,7 @@ use Rephper\Cfg\Builder;
 use Rephper\Cfg\Graph;
 use Rephper\Cfg\LoopAnalyzer;
 use Rephper\Expr\Reconstructor as ExpressionReconstructor;
+use Rephper\Expr\ShortCircuit;
 use Rephper\Ir\Document;
 use Rephper\Ir\OpArray;
 use Rephper\Stmt\ExceptionStructurer;
@@ -52,6 +53,11 @@ final class OpArrayPipeline
             throw new StatementException('Op array ' . $opArray->id . ' does not match the control-flow graph.');
         }
 
+        $pairs = ShortCircuit::pairs($opArray, $graph);
+        if ($pairs !== []) {
+            // Structurers should see the final branch, not the jumps inside its condition.
+            $graph = $this->builder->build($opArray, $pairs);
+        }
         $expressions = $this->expressions->reconstruct($opArray, $graph);
         $statements = $this->statements->reconstruct($opArray, $graph, $expressions);
         $analysis = $this->loops->analyze($graph, $opArray);

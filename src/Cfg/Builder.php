@@ -51,7 +51,8 @@ final class Builder
         return $graphs;
     }
 
-    public function build(OpArray $opArray): Graph
+    /** @param array<int, int> $shortCircuits Validated jump to BOOL pairs for source generation. */
+    public function build(OpArray $opArray, array $shortCircuits = []): Graph
     {
         $count = $opArray->instructionCount();
         $resolved = [];
@@ -60,7 +61,9 @@ final class Builder
             foreach ($successors as $successor) {
                 $this->checkTarget($opArray, $instruction, $successor->target);
             }
-            $resolved[$instruction->index] = $successors;
+            $resolved[$instruction->index] = isset($shortCircuits[$instruction->index])
+                ? [new Successor('fallthrough', $instruction->index + 1)]
+                : $successors;
         }
 
         $leaders = $this->leaders($opArray, $resolved);
@@ -103,7 +106,7 @@ final class Builder
 
         $this->exceptionEdges($opArray, $blocks);
 
-        return new Graph($opArray->id, $opArray->name, $opArray->kind, $blocks);
+        return new Graph($opArray->id, $opArray->name, $opArray->kind, $blocks, $shortCircuits);
     }
 
     /**
