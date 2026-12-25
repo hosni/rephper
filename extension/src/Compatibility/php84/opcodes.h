@@ -50,6 +50,7 @@ static inline bool rephper_num_is_sentinel(uint32_t num)
 static inline bool rephper_unused_op1_means_this(uint8_t opcode)
 {
 	switch (opcode) {
+		case ZEND_INIT_METHOD_CALL:
 		case ZEND_ASSIGN_OBJ:
 		case ZEND_ASSIGN_OBJ_OP:
 		case ZEND_ASSIGN_OBJ_REF:

@@ -229,7 +229,6 @@ PHP, $this->generate('Common/Functions.json'));
             'closure' => ['Common/Closures.json', 'closure '],
             'arrow' => ['Common/ArrowFunctions.json', 'closure '],
             'generator' => ['Common/Generators.json', 'generator function sequence is not supported'],
-            'namespaced static call' => ['Common/NamespaceStaticCall.json', 'INIT_STATIC_METHOD_CALL'],
             'conditional' => ['Common/FunctionConditional.json', 'function hidden is nested or conditional'],
             'nested' => ['Common/FunctionNested.json', 'function inner is nested or conditional'],
             'const' => ['Common/FileConstant.json', 'const declaration in the main script is not supported'],
@@ -297,6 +296,17 @@ PHP, $this->generate('Common/Functions.json'));
     public static function namespaceFiles(): array
     {
         return [
+            'namespaced static call' => ['Common/NamespaceStaticCall.json', <<<'PHP'
+<?php
+
+namespace App;
+
+function calculate(): int
+{
+    return \App\Services\Calculator::value();
+}
+
+PHP],
             'unbracketed function' => ['Common/FunctionNamespace.json', <<<'PHP'
 <?php
 

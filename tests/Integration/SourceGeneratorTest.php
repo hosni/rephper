@@ -32,12 +32,6 @@ final class SourceGeneratorTest extends TestCase
 
     public function testShortCircuitEvaluationSurvivesAFileRoundTrip(): void
     {
-        $php = getenv('REPHPER_PHP') ?: PHP_BINARY;
-        $extension = getenv('REPHPER_EXTENSION') ?: dirname(__DIR__, 2) . '/extension/modules/rephper.so';
-        if (!is_file($extension)) {
-            $this->markTestSkipped('Rephper extension is not built.');
-        }
-
         $source = <<<'PHP'
 <?php
 function logical($a, $b, $c, $d)
@@ -68,15 +62,80 @@ foreach (range(0, 15) as $bits) {
 var_dump(repeatWhile(false, 2), repeatWhile(true, 2));
 PHP;
 
-        $file = tempnam(sys_get_temp_dir(), 'rephper-logical-');
+        $generated = $this->roundTrip($source, $runner);
+        $this->assertStringContainsString('($a || $b) && ($c || $d)', $generated);
+        $this->assertStringContainsString('while ($a && $i < $n)', $generated);
+    }
+
+    public function testMemberCallsAndConstructorsSurviveAFileRoundTrip(): void
+    {
+        $source = <<<'PHP'
+<?php
+namespace Example;
+class Base
+{
+    public function __construct($n) {}
+    public static function twice($n) { return $n * 2; }
+}
+class Box extends Base
+{
+    public $value;
+    public function __construct($value) { parent::__construct($value); $this->value = $value; }
+    private function same() { return $this; }
+    public function read() { return $this->value; }
+    public function copy() { return new self(value: $this->value); }
+    public function plus($n) { return new self($this->same()->read() + $n); }
+    public static function make($n) { return new static(parent::twice($n)); }
+    public static function run($n) { return self::make($n)->plus(n: $n)->read(); }
+}
+function calls($class, $method, $args, $ok)
+{
+    new Recorder(1);
+    $x = new $class(2);
+    $y = $x->{$method}(...$args);
+    $factory = 'make';
+    $z = $class::{$factory}($y->copy()->read());
+    $ok && $z->read();
+    return (new Box(Box::run($z->read())))->plus($x->read())->read();
+}
+PHP;
+        $runner = <<<'PHP'
+class Recorder
+{
+    public function __construct($n) { echo $n; }
+}
+var_dump(calls(Box::class, 'plus', [3], true));
+PHP;
+        $generated = $this->roundTrip($source, $runner);
+        $this->assertStringContainsString('parent::__construct($value);', $generated);
+        $this->assertStringContainsString('new static(parent::twice($n))', $generated);
+        $this->assertStringContainsString('new self(value: $this->value)', $generated);
+        $this->assertStringContainsString('self::make($n)->plus(n: $n)->read()', $generated);
+        $this->assertStringContainsString('$this->same()->read()', $generated);
+        $this->assertStringContainsString('$x->{$method}(...$args)', $generated);
+        $this->assertStringContainsString('$class::{$factory}($y->copy()->read())', $generated);
+        $this->assertStringContainsString('new \\Example\\Recorder(1);', $generated);
+    }
+
+    private function roundTrip(string $source, string $runner): string
+    {
+        $php = getenv('REPHPER_PHP') ?: PHP_BINARY;
+        $extension = getenv('REPHPER_EXTENSION') ?: dirname(__DIR__, 2) . '/extension/modules/rephper.so';
+        if (!is_file($extension)) {
+            $this->markTestSkipped('Rephper extension is not built.');
+        }
+
+        $file = tempnam(sys_get_temp_dir(), 'rephper-round-trip-');
         $ir = tempnam(sys_get_temp_dir(), 'rephper-ir-');
         try {
             file_put_contents($file, $source);
-            $compile = Process::run(['env', 'REPHPER_IR=' . $ir, $php, '-n', '-d', 'zend_extension=' . $extension, '-l', $file]);
+            $command = ['env', 'REPHPER_IR=' . $ir, $php, '-n', '-d', 'zend_extension=' . $extension, '-l', $file];
+            $compile = Process::run($command);
             $this->assertSame(0, $compile['exit'], $compile['stderr']);
-            $generated = (new PhpFileGenerator())->generate((new Reader())->readFile($ir));
-            $this->assertStringContainsString('($a || $b) && ($c || $d)', $generated);
-            $this->assertStringContainsString('while ($a && $i < $n)', $generated);
+            $json = file_get_contents($ir);
+            $this->assertSame($compile, Process::run($command));
+            $this->assertSame($json, file_get_contents($ir));
+            $generated = (new PhpFileGenerator())->generate((new Reader())->readString($json));
 
             $outputs = [];
             foreach ([$source, $generated] as $program) {
@@ -86,6 +145,8 @@ PHP;
                 $outputs[] = $run['stdout'];
             }
             $this->assertSame($outputs[0], $outputs[1], $generated);
+
+            return $generated;
         } finally {
             unlink($file);
             unlink($ir);
@@ -129,7 +190,7 @@ PHP;
             'Common/Arithmetic.json' => ['calculate', 'main'],
             'Common/Scalars.json' => ['scale', 'main'],
             'Common/Expressions.json' => ['arithmetic', 'precedence', 'strings', 'calledSideEffect'],
-            'Common/Calls.json' => ['namedArgs', 'unpacked', 'referenced', 'callsByReference'],
+            'Common/Calls.json' => ['namedArgs', 'unpacked', 'referenced', 'callsByReference', 'methodCall', 'constructed', 'withNew'],
             'Common/Conditionals.json' => ['plainIf', 'ifElseIf', 'nestedIf', 'andCond', 'orCond'],
             'Common/WhileDo.json' => ['emptyWhile', 'emptyDo'],
             'Common/ForLoops.json' => ['check', 'step'],
@@ -138,7 +199,7 @@ PHP;
             'Common/MatchExpressions.json' => ['withDefault', 'withoutDefault', 'nested', 'defaultFirst'],
             'Common/TryCatch.json' => ['union', 'noVar', 'tryFinally', 'tryCatchFinally', 'nested'],
             'Common/Finally.json' => ['simple', 'breakTwo', 'nested'],
-            'Common/Statements.json' => ['echoValue', 'returnExpression'],
+            'Common/Statements.json' => ['echoValue', 'returnExpression', 'throwLiteral'],
             'PHP/8.0/MatchExpression.json' => ['classify'],
         ];
         $provider = [];

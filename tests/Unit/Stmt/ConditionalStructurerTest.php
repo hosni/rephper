@@ -13,7 +13,6 @@ use Rephper\Expr\Binary;
 use Rephper\Expr\Diagnostic;
 use Rephper\Expr\Expression;
 use Rephper\Expr\Literal;
-use Rephper\Expr\Opaque;
 use Rephper\Expr\Reconstructor as ExpressionReconstructor;
 use Rephper\Expr\Unary;
 use Rephper\Expr\VariableRead;
@@ -289,11 +288,7 @@ final class ConditionalStructurerTest extends TestCase
     {
         [, $original, $structured] = $this->prepare('thrown');
         $this->assertStructuredPreserves($original, $structured);
-        $this->assertCount(2, $structured->diagnostics);
-        $this->assertSame(
-            ['SEND_VAL_EX', 'DO_FCALL'],
-            array_map(static fn (Diagnostic $diagnostic): string => $diagnostic->opcode, $structured->diagnostics),
-        );
+        $this->assertSame([], $structured->diagnostics);
         $this->assertContains('JMPZ', array_map(static fn (Diagnostic $diagnostic): string => $diagnostic->opcode, $original->diagnostics));
 
         $conditional = $this->conditional($structured->statements[0]);
@@ -302,17 +297,11 @@ final class ConditionalStructurerTest extends TestCase
         $this->assertNull($conditional->elseStatements);
         $this->assertComparison($original, $conditional->branches[0], '<', 'a', 0, 125);
         $body = $conditional->branches[0]->statements;
-        $this->assertCount(3, $body);
-        $this->assertInstanceOf(OpaqueStatement::class, $body[0]);
-        $this->assertSame('SEND_VAL_EX', $body[0]->instruction->opcode);
+        $this->assertCount(1, $body);
+        $this->assertInstanceOf(ThrowStatement::class, $body[0]);
         $this->assertSame(126, $body[0]->line);
-        $this->assertInstanceOf(OpaqueStatement::class, $body[1]);
-        $this->assertSame('DO_FCALL', $body[1]->instruction->opcode);
-        $this->assertInstanceOf(ThrowStatement::class, $body[2]);
-        $this->assertSame(126, $body[2]->line);
-        $this->assertSame(6, $body[2]->opline);
-        $this->assertInstanceOf(Opaque::class, $body[2]->exception);
-        $this->assertSame('NEW', $body[2]->exception->opcode);
+        $this->assertSame(6, $body[0]->opline);
+        $this->assertSame('NEW', $body[0]->exception->initOpcode);
         $this->assertReturnLiteral($structured->statements[1], null, 'a', 129);
     }
 

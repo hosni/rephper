@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Rephper\Expr;
 
 /**
- * A direct named function call.
+ * A function, method, static method, or constructor call.
+ * The init opcode distinguishes the forms. A method's null receiver is $this.
+ * Static calls and NEW carry a resolved class name or a class expression.
  *
- * `opline` is the instruction that executes the call and produces its result.
+ * `opline` records the executor. NEW supplies the object slot for constructors.
  * The init instruction is kept beside it so the original sequence remains visible.
  */
 final class FunctionCall extends Expression
@@ -18,7 +20,7 @@ final class FunctionCall extends Expression
     public function __construct(
         int $opline,
         int $line,
-        public readonly string $name,
+        public readonly string|Expression $name,
         public readonly array $arguments,
         public readonly string $initOpcode,
         public readonly int $initOpline,
@@ -26,6 +28,7 @@ final class FunctionCall extends Expression
         public readonly string $executeOpcode,
         public readonly int $executeExtendedValue,
         public readonly bool $checksUndefinedArguments,
+        public readonly string|Expression|null $receiver = null,
     ) {
         parent::__construct($opline, $line);
     }

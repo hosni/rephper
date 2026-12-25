@@ -417,13 +417,10 @@ final class ForeachStructurerTest extends TestCase
         [$foreach, $reconstruction] = $this->one('thrown');
         $arm = $foreach->body[0]->branches[0]->statements;
 
-        $this->assertCount(3, $arm);
-        $this->assertSame('SEND_VAL_EX', $this->opcode($arm[0]));
-        $this->assertSame('DO_FCALL', $this->opcode($arm[1]));
-        $this->assertInstanceOf(ThrowStatement::class, $arm[2]);
-        $this->assertSame($this->original($reconstruction, $arm[2]->opline), $arm[2]);
+        $this->assertCount(1, $arm);
+        $this->assertInstanceOf(ThrowStatement::class, $arm[0]);
+        $this->assertSame('NEW', $arm[0]->exception->initOpcode);
         $this->assertSame($this->original($reconstruction, $arm[0]->opline), $arm[0]);
-        $this->assertSame($this->original($reconstruction, $arm[1]->opline), $arm[1]);
         $this->assertNoIteratorOpcodes([$foreach]);
     }
 

@@ -72,26 +72,27 @@ final class Reconstructor
      * @var list<string>
      */
     private const OPAQUE_INIT = [
-        'NEW',
         'INIT_DYNAMIC_CALL',
-        'INIT_METHOD_CALL',
-        'INIT_STATIC_METHOD_CALL',
         'INIT_USER_CALL',
     ];
 
     /** @var list<string> */
     private const EXECUTE = ['DO_ICALL', 'DO_UCALL', 'DO_FCALL', 'DO_FCALL_BY_NAME'];
 
+    private const MEMBER_INIT = ['INIT_METHOD_CALL', 'INIT_STATIC_METHOD_CALL', 'NEW'];
+
     private const PARENT_HOOK_INIT = 'INIT_PARENT_PROPERTY_HOOK_CALL';
 
     /** @var list<string> */
-    private const VALUE_SEND = ['SEND_VAL', 'SEND_VAR', 'SEND_VAL_EX', 'SEND_VAR_EX'];
+    private const VALUE_SEND = ['SEND_VAL', 'SEND_VAR', 'SEND_VAL_EX', 'SEND_VAR_EX', 'SEND_VAR_NO_REF_EX'];
 
     /**
      * @var list<array{
      *     kind: string,
      *     init: Instruction,
-     *     name: string,
+     *     name: string|Expression,
+     *     receiver?: string|Expression|null,
+     *     checkedSend?: int,
      *     hook: string,
      *     positionalExpected: int,
      *     arguments: list<Argument>,
@@ -227,6 +228,25 @@ final class Reconstructor
 
     private function instruction(OpArray $opArray, Instruction $instruction): void
     {
+        if ($instruction->opcode === 'FREE' && $instruction->op1->kind === 'var') {
+            $slot = $this->slot($instruction->op1);
+            $created = $this->defined[$slot] ?? null;
+            if ($created instanceof FunctionCall && $created->initOpcode === 'NEW' && in_array($slot, $this->pending, true)) {
+                $this->roots[] = $this->value($opArray, $instruction, $instruction->op1);
+
+                return;
+            }
+        }
+        if ($instruction->opcode === 'FETCH_CLASS' && $instruction->op1->value === 512) {
+            $next = $opArray->instruction($instruction->index + 1);
+            if (in_array($next?->opcode, ['NEW', 'INIT_STATIC_METHOD_CALL'], true)
+                && $instruction->result->kind === 'var' && $this->slot($instruction->result) === $this->slot($next->op1)
+                && in_array($instruction->op2->kind, ['cv', 'var', 'tmp'], true)) {
+                $this->store($instruction, $this->value($opArray, $instruction, $instruction->op2));
+
+                return;
+            }
+        }
         if ($instruction->opcode === 'CALLABLE_CONVERT') {
             $this->releaseCallable($opArray, $instruction);
 
@@ -238,6 +258,9 @@ final class Reconstructor
             return;
         }
         if ($this->calls !== []) {
+            if ($instruction->opcode === 'CHECK_FUNC_ARG' && $this->propertyArgument($opArray, $instruction)) {
+                return;
+            }
             if ($this->isCallStep($instruction->opcode)) {
                 $this->continueCall($opArray, $instruction);
 
@@ -278,6 +301,7 @@ final class Reconstructor
         match ($instruction->opcode) {
             'ASSIGN' => $this->assign($opArray, $instruction, null),
             'ASSIGN_OP' => $this->assignOp($opArray, $instruction),
+            'FETCH_THIS' => $this->store($instruction, new ThisReference($instruction->index, $instruction->line)),
             'ASSIGN_OBJ' => $this->assignObject($opArray, $instruction),
             'FETCH_OBJ_R', 'FETCH_OBJ_W' => $this->fetchObject($opArray, $instruction),
             'RETURN', 'RETURN_BY_REF' => $this->roots[] = new ReturnValue(
@@ -358,8 +382,9 @@ final class Reconstructor
         // property in the same op array has a non-zero cache slot and is still
         // `$this->name`. A by-reference read, including `&get`, is FETCH_OBJ_W
         // with only the reference flag. A dimension write is a different expression.
-        if ($instruction->op1->kind !== 'this' || !$this->plainPropertyFetch($instruction)) {
-            $this->opaque($opArray, $instruction, 'object property fetch is not a read of $this');
+        $variable = $instruction->op1->kind === 'cv' && $instruction->opcode !== 'FETCH_OBJ_W';
+        if ((!$variable && $instruction->op1->kind !== 'this') || !$this->plainPropertyFetch($instruction)) {
+            $this->opaque($opArray, $instruction, 'unsupported object property read');
 
             return;
         }
@@ -379,6 +404,7 @@ final class Reconstructor
             $instruction->index,
             $instruction->line,
             $name,
+            $variable ? $this->value($opArray, $instruction, $instruction->op1) : null,
         ));
     }
 
@@ -388,12 +414,13 @@ final class Reconstructor
             return ($instruction->extendedValue & 1) === 0;
         }
 
-        return $instruction->opcode === 'FETCH_OBJ_W' && ($instruction->extendedValue & 3) === 1;
+        return in_array($instruction->opcode, ['FETCH_OBJ_W', 'FETCH_OBJ_FUNC_ARG'], true) && ($instruction->extendedValue & 3) === 1;
     }
 
     private function isInitiator(string $opcode): bool
     {
         return in_array($opcode, self::NAMED_INIT, true)
+            || in_array($opcode, self::MEMBER_INIT, true)
             || in_array($opcode, self::OPAQUE_INIT, true)
             || $opcode === self::PARENT_HOOK_INIT;
     }
@@ -413,12 +440,32 @@ final class Reconstructor
             return;
         }
         $name = null;
-        if (in_array($instruction->opcode, self::NAMED_INIT, true)) {
+        $receiver = null;
+        $member = in_array($instruction->opcode, self::MEMBER_INIT, true);
+        if ($member) {
+            $object = $instruction->opcode === 'INIT_METHOD_CALL';
+            $constructor = $instruction->opcode === 'NEW';
+            $receiver = $object
+                ? $this->callOperand($opArray, $instruction, $instruction->op1)
+                : $this->classOperand($opArray, $instruction);
+            $implicitThis = $object && in_array($instruction->op1->kind, ['unused', 'this'], true);
+            if ($receiver !== null || $implicitThis) {
+                // PHP omits op2 for an explicit parent::__construct() or self::__construct().
+                $explicitConstructor = !$object && $instruction->op2->kind === 'unused';
+                $name = $constructor || $explicitConstructor
+                    ? '__construct'
+                    : $this->callOperand($opArray, $instruction, $instruction->op2);
+            }
+            if ($constructor ? $instruction->result->kind !== 'var' : $instruction->result->kind !== 'unused') {
+                $name = null;
+            }
+        } elseif (in_array($instruction->opcode, self::NAMED_INIT, true)) {
             $name = $this->literalString($opArray, $instruction, $instruction->op2);
         }
         $named = $name !== null;
         $this->calls[] = [
-            'kind' => $named ? 'named' : 'opaque',
+            'kind' => $named ? ($member ? 'member' : 'named') : 'opaque',
+            'receiver' => $receiver,
             'init' => $instruction,
             'name' => $name ?? '',
             'hook' => '',
@@ -428,6 +475,33 @@ final class Reconstructor
             'checksUndefinedArguments' => false,
             'sawNamedOrUnpack' => false,
         ];
+    }
+
+    private function callOperand(OpArray $opArray, Instruction $init, Operand $operand): string|Expression|null
+    {
+        if ($operand->kind === 'const') {
+            return $this->literalString($opArray, $init, $operand);
+        }
+        if (in_array($operand->kind, ['cv', 'tmp', 'var'], true)) {
+            return $this->value($opArray, $init, $operand);
+        }
+
+        return null;
+    }
+
+    private function classOperand(OpArray $opArray, Instruction $init): string|Expression|null
+    {
+        if ($init->op1->kind === 'unused') {
+            // PHP 8.4 combines ZEND_FETCH_CLASS_EXCEPTION with the relative class kind.
+            return match ($init->op1->value) {
+                513 => 'self',
+                514 => 'parent',
+                515 => 'static',
+                default => null,
+            };
+        }
+
+        return $this->callOperand($opArray, $init, $init->op1);
     }
 
     /**
@@ -490,6 +564,29 @@ final class Reconstructor
         $this->opaque($opArray, $instruction, $reason);
     }
 
+    // PHP decides at runtime whether a property argument is passed by reference.
+    // Keep the original property expression so the generated call does the same.
+    private function propertyArgument(OpArray $opArray, Instruction $check): bool
+    {
+        $index = array_key_last($this->calls);
+        $fetch = $opArray->instruction($check->index + 1);
+        $send = $opArray->instruction($check->index + 2);
+        if ($this->calls[$index]['kind'] !== 'member' || $fetch?->opcode !== 'FETCH_OBJ_FUNC_ARG'
+            || $send?->opcode !== 'SEND_FUNC_ARG' || $fetch->result->kind !== 'var'
+            || $this->slot($fetch->result) !== $this->slot($send->op1)
+            || $check->op2->kind !== $send->op2->kind || $check->op2->value !== $send->op2->value
+            || $this->literalString($opArray, $check, $check->op2) !== $this->literalString($opArray, $send, $send->op2)) {
+            return false;
+        }
+
+        $this->calls[$index]['instructions'][] = $check;
+        $this->calls[$index]['checkedSend'] = $send->index;
+        $this->fetchObject($opArray, $fetch);
+        $this->skipIndex = $fetch->index;
+
+        return true;
+    }
+
     private function continueCall(OpArray $opArray, Instruction $instruction): void
     {
         $index = array_key_last($this->calls);
@@ -524,7 +621,8 @@ final class Reconstructor
 
     private function namedSend(OpArray $opArray, int $index, Instruction $instruction, bool $parentHook = false): void
     {
-        $shape = $this->sendShape($opArray, $instruction, $parentHook);
+        $checked = ($this->calls[$index]['checkedSend'] ?? null) === $instruction->index;
+        $shape = $this->sendShape($opArray, $instruction, $checked);
         if ($shape === null || !$this->accepts($this->calls[$index], $shape)) {
             $reason = $parentHook
                 ? 'parent property hook argument could not be reconstructed'
@@ -553,21 +651,16 @@ final class Reconstructor
     /**
      * @return array{name: ?string, mode: string, unpack: bool, position: ?int}|null
      */
-    private function sendShape(OpArray $opArray, Instruction $instruction, bool $parentHook = false): ?array
+    private function sendShape(OpArray $opArray, Instruction $instruction, bool $checked): ?array
     {
         $unpack = $instruction->opcode === 'SEND_UNPACK';
-        $valueSend = self::VALUE_SEND;
-        if ($parentHook) {
-            $valueSend = [...self::VALUE_SEND, 'SEND_VAR_NO_REF_EX'];
-        }
-        $mode = Argument::VALUE;
-        if (in_array($instruction->opcode, $valueSend, true)) {
-            $mode = Argument::VALUE;
-        } elseif ($instruction->opcode === 'SEND_REF') {
-            $mode = Argument::REFERENCE;
-        } elseif ($unpack) {
-            $mode = Argument::VALUE;
-        } else {
+        $mode = match (true) {
+            $instruction->opcode === 'SEND_REF' => Argument::REFERENCE,
+            $unpack, in_array($instruction->opcode, self::VALUE_SEND, true),
+            $checked && $instruction->opcode === 'SEND_FUNC_ARG' => Argument::VALUE,
+            default => null,
+        };
+        if ($mode === null) {
             return null;
         }
 
@@ -601,7 +694,7 @@ final class Reconstructor
     {
         $namedOrUnpack = $shape['name'] !== null || $shape['unpack'];
         if (!$namedOrUnpack) {
-            if ($frame['kind'] === 'parent-hook' && $frame['positionalExpected'] === 0) {
+            if ($frame['kind'] !== 'named' && $frame['positionalExpected'] === 0) {
                 return false;
             }
             if ($frame['sawNamedOrUnpack'] || $shape['position'] === null) {
@@ -650,13 +743,22 @@ final class Reconstructor
 
             return;
         }
+        if ($frame['kind'] === 'member' && ($frame['init']->opcode === 'NEW'
+            ? $instruction->result->kind !== 'unused'
+            : !in_array($instruction->result->kind, ['unused', 'var', 'tmp'], true))) {
+            $this->failFrame($opArray, $index, $instruction, 'invalid call result');
+
+            return;
+        }
         if (!$this->executorMatches($frame['init']->opcode, $instruction->opcode) || !$this->argumentsComplete($frame)) {
             $this->failFrame($opArray, $index, $instruction, 'function call could not be reconstructed');
 
             return;
         }
         array_splice($this->calls, $index);
-        $this->store($instruction, new FunctionCall(
+        // NEW writes the object slot before the constructor arguments run.
+        $result = $frame['init']->opcode === 'NEW' ? $frame['init'] : $instruction;
+        $this->store($result, new FunctionCall(
             $instruction->index,
             $instruction->line,
             $frame['name'],
@@ -667,6 +769,7 @@ final class Reconstructor
             $instruction->opcode,
             $instruction->extendedValue,
             $frame['checksUndefinedArguments'],
+            $frame['receiver'],
         ));
     }
 
@@ -708,6 +811,8 @@ final class Reconstructor
     private function executorMatches(string $init, string $execute): bool
     {
         return match ($init) {
+            'INIT_METHOD_CALL', 'INIT_STATIC_METHOD_CALL' => in_array($execute, ['DO_FCALL', 'DO_UCALL', 'DO_ICALL'], true),
+            'NEW' => $execute === 'DO_FCALL',
             'INIT_FCALL' => $execute === 'DO_ICALL' || $execute === 'DO_UCALL',
             'INIT_FCALL_BY_NAME', 'INIT_NS_FCALL_BY_NAME' => $execute === 'DO_FCALL_BY_NAME',
             default => false,

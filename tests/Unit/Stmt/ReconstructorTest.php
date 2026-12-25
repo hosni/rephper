@@ -170,29 +170,22 @@ final class ReconstructorTest extends TestCase
         [$expressions, $result] = $this->both('throwLiteral');
         $statements = $result->blockStartingAt(0)?->statements;
         $this->assertNotNull($statements);
-        $this->assertCount(3, $statements);
-        $this->assertInstanceOf(OpaqueStatement::class, $statements[0]);
-        $this->assertSame('SEND_VAL_EX', $statements[0]->instruction->opcode);
-        $this->assertInstanceOf(Literal::class, $statements[0]->instruction->op1->resolved);
-        $this->assertSame('bad', $statements[0]->instruction->op1->resolved->value);
-        $this->assertInstanceOf(OpaqueStatement::class, $statements[1]);
-        $this->assertSame('DO_FCALL', $statements[1]->instruction->opcode);
-        $this->assertInstanceOf(ThrowStatement::class, $statements[2]);
-        $this->assertSame(52, $statements[2]->line);
-        $this->assertInstanceOf(Opaque::class, $statements[2]->exception);
-        $this->assertSame('NEW', $statements[2]->exception->opcode);
-        $this->assertSame('Exception', $statements[2]->exception->op1->resolved->value ?? null);
+        $this->assertCount(1, $statements);
+        $this->assertInstanceOf(ThrowStatement::class, $statements[0]);
+        $this->assertSame(52, $statements[0]->line);
+        $this->assertInstanceOf(FunctionCall::class, $statements[0]->exception);
+        $this->assertSame('NEW', $statements[0]->exception->initOpcode);
+        $this->assertSame('Exception', $statements[0]->exception->receiver);
+        $this->assertSame('bad', $statements[0]->exception->arguments[0]->value->value);
         $thrown = null;
         foreach ($expressions->blockStartingAt(0)?->expressions ?? [] as $expression) {
             if ($expression instanceof Opaque && $expression->opcode === 'THROW') {
                 $thrown = $expression->op1->resolved;
             }
         }
-        $this->assertSame($thrown, $statements[2]->exception);
+        $this->assertSame($thrown, $statements[0]->exception);
         $this->assertSame([], $result->blockStartingAt(4)?->statements);
-        $opcodes = array_map(static fn ($diagnostic) => $diagnostic->opcode, $result->diagnostics);
-        $this->assertNotContains('THROW', $opcodes);
-        $this->assertContains('DO_FCALL', $opcodes);
+        $this->assertSame([], $result->diagnostics);
     }
 
     public function testEchoStaysAnOpaqueStatement(): void

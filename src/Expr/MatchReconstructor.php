@@ -923,7 +923,13 @@ final class MatchReconstructor
         }
         if ($expression instanceof FunctionCall) {
             $arguments = [];
-            $same = true;
+            $receiver = $expression->receiver instanceof Expression
+                ? $this->replaceSlot($expression->receiver, $kind, $index, $match, $count)
+                : $expression->receiver;
+            $name = $expression->name instanceof Expression
+                ? $this->replaceSlot($expression->name, $kind, $index, $match, $count)
+                : $expression->name;
+            $same = $receiver === $expression->receiver && $name === $expression->name;
             foreach ($expression->arguments as $argument) {
                 $value = $this->replaceSlot($argument->value, $kind, $index, $match, $count);
                 if ($value === $argument->value) {
@@ -949,7 +955,7 @@ final class MatchReconstructor
             return new FunctionCall(
                 $expression->opline,
                 $expression->line,
-                $expression->name,
+                $name,
                 $arguments,
                 $expression->initOpcode,
                 $expression->initOpline,
@@ -957,6 +963,7 @@ final class MatchReconstructor
                 $expression->executeOpcode,
                 $expression->executeExtendedValue,
                 $expression->checksUndefinedArguments,
+                $receiver,
             );
         }
         if ($expression instanceof ParentPropertyHookCall) {
@@ -1126,7 +1133,13 @@ final class MatchReconstructor
         }
         if ($expression instanceof FunctionCall) {
             $arguments = [];
-            $same = true;
+            $receiver = $expression->receiver instanceof Expression
+                ? $this->replaceObject($expression->receiver, $from, $to, $count)
+                : $expression->receiver;
+            $name = $expression->name instanceof Expression
+                ? $this->replaceObject($expression->name, $from, $to, $count)
+                : $expression->name;
+            $same = $receiver === $expression->receiver && $name === $expression->name;
             foreach ($expression->arguments as $argument) {
                 $value = $this->replaceObject($argument->value, $from, $to, $count);
                 if ($value === $argument->value) {
@@ -1152,7 +1165,7 @@ final class MatchReconstructor
             return new FunctionCall(
                 $expression->opline,
                 $expression->line,
-                $expression->name,
+                $name,
                 $arguments,
                 $expression->initOpcode,
                 $expression->initOpline,
@@ -1160,6 +1173,7 @@ final class MatchReconstructor
                 $expression->executeOpcode,
                 $expression->executeExtendedValue,
                 $expression->checksUndefinedArguments,
+                $receiver,
             );
         }
         if ($expression instanceof ParentPropertyHookCall) {
@@ -1296,6 +1310,13 @@ final class MatchReconstructor
         }
         if ($expression instanceof FunctionCall || $expression instanceof ParentPropertyHookCall) {
             $children = [];
+            if ($expression instanceof FunctionCall) {
+                foreach ([$expression->receiver, $expression->name] as $target) {
+                    if ($target instanceof Expression) {
+                        $children[] = $target;
+                    }
+                }
+            }
             foreach ($expression->arguments as $argument) {
                 $children[] = $argument->value;
             }

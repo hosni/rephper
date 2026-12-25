@@ -246,7 +246,7 @@ static void rephper_print_operand(
 	}
 
 	/*
-	 * For $this->prop, the compiler sets op1_type to IS_UNUSED and copies
+	 * For $this->prop and $this->method(), the compiler sets op1_type to IS_UNUSED and copies
 	 * an uninitialized znode. The number is stack garbage and changes
 	 * between processes. The operand means $this.
 	 */
@@ -298,7 +298,8 @@ static void rephper_print_operand(
 		case IS_UNUSED:
 		default:
 			if (base == IS_UNUSED) {
-				if (rephper_num_is_sentinel(operand->num)) {
+				if ((position == 2 && opline->opcode == ZEND_INIT_STATIC_METHOD_CALL)
+					|| rephper_num_is_sentinel(operand->num)) {
 					fputs("UNUSED", stderr);
 				} else {
 					fprintf(stderr, "UNUSED(%u)", operand->num);

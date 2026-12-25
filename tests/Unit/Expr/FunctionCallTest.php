@@ -423,44 +423,48 @@ final class FunctionCallTest extends TestCase
         $this->assertLessThan($execute->opline, $send->opline);
     }
 
-    public function testAMethodCallStaysOpaque(): void
+    public function testMethodCallKeepsReceiverAndArgument(): void
     {
-        $result = $this->reconstruct('methodCall');
-        $expressions = $this->roots('methodCall');
-        $init = $this->opaqueNamed($expressions, 'INIT_METHOD_CALL');
-        $send = $this->opaqueNamed($expressions, 'SEND_VAR_EX');
-
-        $this->assertNull($this->findCall($expressions));
-        $this->assertVariable($init->op1->resolved, 'obj');
-        $this->assertLiteral($init->op2->resolved, 'string', 'name');
-        $this->assertVariable($send->op1->resolved, 'obj');
-        $this->assertNotSame($init->op1->resolved, $send->op1->resolved);
-        $this->assertSame(['INIT_METHOD_CALL', 'SEND_VAR_EX', 'DO_FCALL'], $this->opcodes($result->diagnostics));
+        $call = $this->findCall($this->roots('methodCall'));
+        $this->assertInstanceOf(FunctionCall::class, $call);
+        $this->assertSame('INIT_METHOD_CALL', $call->initOpcode);
+        $this->assertSame('name', $call->name);
+        $this->assertVariable($call->receiver, 'obj');
+        $this->assertVariable($call->arguments[0]->value, 'obj');
+        $this->assertNotSame($call->receiver, $call->arguments[0]->value);
+        $this->assertSame([], $this->reconstruct('methodCall')->diagnostics);
     }
 
-    public function testAConstructorStaysOpaque(): void
+    public function testAssignmentUsesTheObjectSlotFromNew(): void
     {
-        $result = $this->reconstruct('constructed');
         $expressions = $this->roots('constructed');
-        $assignment = null;
-        foreach ($expressions as $expression) {
-            if ($expression instanceof Assignment) {
-                $assignment = $expression;
-            }
-        }
-
         $this->assertNull($this->findCall($expressions));
+        $assignment = $expressions[0];
         $this->assertInstanceOf(Assignment::class, $assignment);
         $this->assertSame('box', $assignment->variable);
-        $this->assertInstanceOf(Opaque::class, $assignment->value);
-        $this->assertSame('NEW', $assignment->value->opcode);
-        $this->assertLiteral($assignment->value->op1->resolved, 'string', 'Exception');
-        $this->assertLiteral($this->opaqueNamed($expressions, 'SEND_VAL_EX')->op1->resolved, 'string', 'bad');
-        $this->assertSame('DO_FCALL', $this->opaqueNamed($expressions, 'DO_FCALL')->opcode);
-        $this->assertSame(['NEW', 'SEND_VAL_EX', 'DO_FCALL'], $this->opcodes($result->diagnostics));
-        foreach ($expressions as $expression) {
-            $this->assertNotSame($assignment->value, $expression);
-        }
+        $this->assertInstanceOf(FunctionCall::class, $assignment->value);
+        $this->assertSame('NEW', $assignment->value->initOpcode);
+        $this->assertSame('Exception', $assignment->value->receiver);
+        $this->assertSame('DO_FCALL', $assignment->value->executeOpcode);
+        $this->assertLiteral($assignment->value->arguments[0]->value, 'string', 'bad');
+        $this->assertSame([], $this->reconstruct('constructed')->diagnostics);
+    }
+
+    public function testWrongMethodExecutorStaysOpaque(): void
+    {
+        $document = $this->mutated(static function (array $data): array {
+            foreach ($data['op_arrays'] as &$opArray) {
+                if ($opArray['name'] === 'methodCall') {
+                    $opArray['instructions'][3]['opcode'] = 'DO_FCALL_BY_NAME';
+                    $opArray['instructions'][3]['opcode_number'] = 131;
+                }
+            }
+
+            return $data;
+        });
+        $result = $this->reconstruct('methodCall', $document);
+        $this->assertNull($this->findCall($result->blocks[0]->expressions));
+        $this->assertSame(['INIT_METHOD_CALL', 'SEND_VAR_EX', 'DO_FCALL_BY_NAME'], $this->opcodes($result->diagnostics));
     }
 
     public function testAFirstClassCallableIsNotAFunctionCall(): void
@@ -498,14 +502,12 @@ final class FunctionCallTest extends TestCase
         $this->assertSame('take', $call->name);
         $this->assertSame('DO_UCALL', $call->executeOpcode);
         $this->assertCount(2, $call->arguments);
-        $this->assertInstanceOf(Opaque::class, $created);
-        $this->assertSame('NEW', $created->opcode);
-        $this->assertLiteral($created->op1->resolved, 'string', 'Exception');
+        $this->assertInstanceOf(FunctionCall::class, $created);
+        $this->assertSame('NEW', $created->initOpcode);
+        $this->assertSame('Exception', $created->receiver);
         $this->assertVariable($call->arguments[1]->value, 'n');
-        $this->assertLiteral($this->opaqueNamed($expressions, 'SEND_VAL_EX')->op1->resolved, 'string', 'bad');
-        $this->assertSame('DO_FCALL', $this->opaqueNamed($expressions, 'DO_FCALL')->opcode);
-        $this->assertSame(['NEW', 'SEND_VAL_EX', 'DO_FCALL'], $this->opcodes($result->diagnostics));
-        $this->assertNotContains('INIT_FCALL', $this->opcodes($result->diagnostics));
+        $this->assertLiteral($created->arguments[0]->value, 'string', 'bad');
+        $this->assertSame([], $result->diagnostics);
         foreach ($expressions as $expression) {
             $this->assertNotSame($created, $expression);
             $this->assertNotSame($call, $expression);

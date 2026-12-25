@@ -147,7 +147,7 @@ final class LoopStructurerTest extends TestCase
 
         [, , , $thrown] = $this->prepare('WhileDo.json', 'whileThrow');
         $throwWhile = $this->onlyWhile($thrown->statements);
-        $this->assertInstanceOf(ThrowStatement::class, $this->ifAt($throwWhile->body, 0)->branches[0]->statements[2]);
+        $this->assertInstanceOf(ThrowStatement::class, $this->ifAt($throwWhile->body, 0)->branches[0]->statements[0]);
         $this->assertInstanceOf(ReturnStatement::class, $thrown->statements[2]);
     }
 

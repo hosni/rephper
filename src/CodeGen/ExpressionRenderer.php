@@ -17,6 +17,7 @@ use Rephper\Expr\Opaque;
 use Rephper\Expr\PropertyAssignment;
 use Rephper\Expr\PropertyFetch;
 use Rephper\Expr\ReturnValue;
+use Rephper\Expr\ThisReference;
 use Rephper\Expr\Unary;
 use Rephper\Expr\Unresolved;
 use Rephper\Expr\VariableRead;
@@ -106,6 +107,9 @@ final class ExpressionRenderer
     {
         if ($expression instanceof Literal) {
             return $this->literal($expression);
+        }
+        if ($expression instanceof ThisReference) {
+            return '$this';
         }
         if ($expression instanceof VariableRead) {
             return $this->variable($expression->name, $expression);
@@ -684,7 +688,9 @@ final class ExpressionRenderer
             );
         }
 
-        return '$this->' . $expression->property;
+        $receiver = $expression->receiver === null ? '$this' : $this->render($expression->receiver);
+
+        return $receiver . '->' . $expression->property;
     }
 
     private function compound(Assignment $expression): string
@@ -737,7 +743,78 @@ final class ExpressionRenderer
 
     private function call(FunctionCall $expression): string
     {
+        $name = match ($expression->initOpcode) {
+            'NEW' => 'new ' . $this->classTarget($expression),
+            'INIT_STATIC_METHOD_CALL' => $this->classTarget($expression) . '::' . $this->methodName($expression),
+            'INIT_METHOD_CALL' => $this->objectTarget($expression) . '->' . $this->methodName($expression),
+            default => $this->functionName($expression),
+        };
+        $arguments = [];
+        foreach ($expression->arguments as $argument) {
+            if (!$argument instanceof Argument) {
+                throw SourceGenerationException::at(
+                    'function argument cannot be rendered',
+                    $expression->opline,
+                    $expression->line,
+                );
+            }
+            $arguments[] = $this->argument($argument);
+        }
+
+        return $name . '(' . implode(', ', $arguments) . ')';
+    }
+
+    private function objectTarget(FunctionCall $call): string
+    {
+        $target = $call->receiver;
+        if ($target === null) {
+            return '$this';
+        }
+        if (!$target instanceof Expression) {
+            throw SourceGenerationException::at('invalid method receiver', $call->opline, $call->line);
+        }
+        $text = $this->render($target);
+        if ($target instanceof VariableRead || $target instanceof PropertyFetch
+            || ($target instanceof FunctionCall && $target->initOpcode !== 'NEW')) {
+            return $text;
+        }
+
+        return '(' . $text . ')';
+    }
+
+    private function classTarget(FunctionCall $call): string
+    {
+        $target = $call->receiver;
+        if ($target instanceof Expression) {
+            $text = $this->render($target);
+
+            return $target instanceof VariableRead ? $text : '(' . $text . ')';
+        }
+        if ($target === null || preg_match(self::QUALIFIED_NAME, $target) !== 1) {
+            throw SourceGenerationException::at('invalid class name', $call->opline, $call->line);
+        }
+
+        return $this->names?->symbol($target) ?? $target;
+    }
+
+    private function methodName(FunctionCall $call): string
+    {
+        if ($call->name instanceof Expression) {
+            return '{' . $this->render($call->name) . '}';
+        }
+        if (preg_match(self::IDENTIFIER, $call->name) !== 1) {
+            throw SourceGenerationException::at('invalid method name', $call->opline, $call->line);
+        }
+
+        return $call->name;
+    }
+
+    private function functionName(FunctionCall $expression): string
+    {
         $name = $expression->name;
+        if (!is_string($name)) {
+            throw SourceGenerationException::at('invalid function name', $expression->opline, $expression->line);
+        }
         if ($this->names !== null && $expression->initOpcode === 'INIT_NS_FCALL_BY_NAME') {
             $short = $this->names->unqualifiedFunction($name);
             if ($short === null) {
@@ -758,19 +835,8 @@ final class ExpressionRenderer
                 $expression->line,
             );
         }
-        $arguments = [];
-        foreach ($expression->arguments as $argument) {
-            if (!$argument instanceof Argument) {
-                throw SourceGenerationException::at(
-                    'function argument cannot be rendered',
-                    $expression->opline,
-                    $expression->line,
-                );
-            }
-            $arguments[] = $this->argument($argument);
-        }
 
-        return $name . '(' . implode(', ', $arguments) . ')';
+        return $name;
     }
 
     private function parentHook(ParentPropertyHookCall $expression): string

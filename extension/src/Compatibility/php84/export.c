@@ -1088,7 +1088,9 @@ static void rephper_write_operand(
 			}
 			case IS_UNUSED:
 				rephper_json_cstr(json, "unused");
-				if (!rephper_num_is_sentinel(operand->num)) {
+				/* An unused static method name means __construct. Its number is uninitialized. */
+				if (!(position == 2 && opline->opcode == ZEND_INIT_STATIC_METHOD_CALL)
+					&& !rephper_num_is_sentinel(operand->num)) {
 					rephper_json_key(json, "value");
 					rephper_json_u32(json, operand->num);
 				}

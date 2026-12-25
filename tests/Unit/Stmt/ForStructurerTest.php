@@ -346,9 +346,9 @@ final class ForStructurerTest extends TestCase
         [, , , $thrown] = $this->prepare('thrown');
         $throwFor = $this->onlyFor($thrown->statements);
         $branch = $throwFor->body[0]->branches[0]->statements;
-        $this->assertSame('SEND_VAL_EX', $this->opcode($branch[0]));
-        $this->assertSame('DO_FCALL', $this->opcode($branch[1]));
-        $this->assertInstanceOf(ThrowStatement::class, $branch[2]);
+        $this->assertCount(1, $branch);
+        $this->assertInstanceOf(ThrowStatement::class, $branch[0]);
+        $this->assertSame('NEW', $branch[0]->exception->initOpcode);
         $this->assertSame('total', $this->opcodeStatement($throwFor->body[1])->op1->name);
         $this->assertInstanceOf(ReturnStatement::class, $thrown->statements[2]);
         $this->assertSame('i', $throwFor->updates[0]->op1->name);
