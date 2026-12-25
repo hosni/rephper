@@ -117,6 +117,33 @@ PHP;
         $this->assertStringContainsString('new \\Example\\Recorder(1);', $generated);
     }
 
+    public function testTernariesAndCoalescingPreserveLazyEvaluation(): void
+    {
+        $source = <<<'PHP'
+<?php
+function choose($a, $b, $c, $items, $obj)
+{
+    $left = mark($a) ?: mark($b);
+    $right = $obj->missing ?? $items['key'] ?? mark($c);
+    $a ? mark(1) : mark(2);
+    return mark($a && $b ? ($left ? mark(3) : mark(4)) : ($right ?? mark(5)));
+}
+PHP;
+        $runner = <<<'PHP'
+function mark($x) { var_dump($x); return $x; }
+foreach ([null, false, 0, 1, 'yes'] as $a) {
+    foreach ([null, false, 2] as $b) {
+        var_dump(choose($a, $b, null, [], new stdClass()));
+        var_dump(choose($a, $b, 9, ['key' => $a], (object) ['missing' => $b]));
+    }
+}
+PHP;
+        $generated = $this->roundTrip($source, $runner);
+        $this->assertStringContainsString('mark($a) ?: mark($b)', $generated);
+        $this->assertStringContainsString('$obj->missing ?? $items[\'key\'] ?? mark($c)', $generated);
+        $this->assertStringContainsString('$a && $b ? ($left ? mark(3) : mark(4))', $generated);
+    }
+
     private function roundTrip(string $source, string $runner): string
     {
         $php = getenv('REPHPER_PHP') ?: PHP_BINARY;
@@ -196,7 +223,7 @@ PHP;
             'Common/ForLoops.json' => ['check', 'step'],
             'Common/ForeachLoops.json' => ['simple', 'withKey', 'breakTwo'],
             'Common/Switches.json' => ['fallthrough', 'sharedLabels', 'continueOnly', 'defaultFirst'],
-            'Common/MatchExpressions.json' => ['withDefault', 'withoutDefault', 'nested', 'defaultFirst'],
+            'Common/MatchExpressions.json' => ['withDefault', 'withoutDefault', 'nested', 'defaultFirst', 'boolArms'],
             'Common/TryCatch.json' => ['union', 'noVar', 'tryFinally', 'tryCatchFinally', 'nested'],
             'Common/Finally.json' => ['simple', 'breakTwo', 'nested'],
             'Common/Statements.json' => ['echoValue', 'returnExpression', 'throwLiteral'],

@@ -7,6 +7,7 @@ namespace Rephper\CodeGen;
 use Rephper\Expr\Argument;
 use Rephper\Expr\Assignment;
 use Rephper\Expr\Binary;
+use Rephper\Expr\DimensionFetch;
 use Rephper\Expr\Expression;
 use Rephper\Expr\FunctionCall;
 use Rephper\Expr\ParentPropertyHookCall;
@@ -17,6 +18,7 @@ use Rephper\Expr\Opaque;
 use Rephper\Expr\PropertyAssignment;
 use Rephper\Expr\PropertyFetch;
 use Rephper\Expr\ReturnValue;
+use Rephper\Expr\Ternary;
 use Rephper\Expr\ThisReference;
 use Rephper\Expr\Unary;
 use Rephper\Expr\Unresolved;
@@ -34,6 +36,7 @@ use Rephper\Expr\VariableRead;
 final class ExpressionRenderer
 {
     private const PREC_ASSIGN = 10;
+    private const PREC_TERNARY = 11;
 
     private const PREC_PRIMARY = 100;
 
@@ -64,6 +67,7 @@ final class ExpressionRenderer
         '!==' => [30, 'none'],
         '&&' => [20, 'left'],
         '||' => [15, 'left'],
+        '??' => [12, 'right'],
     ];
 
     /** @var array<string, int> */
@@ -120,8 +124,18 @@ final class ExpressionRenderer
         if ($expression instanceof PropertyAssignment) {
             return $this->propertyAssignment($expression);
         }
+        if ($expression instanceof DimensionFetch) {
+            return $this->render($expression->container, self::PREC_PRIMARY) . '[' . $this->render($expression->key) . ']';
+        }
         if ($expression instanceof PropertyFetch) {
             return $this->propertyFetch($expression);
+        }
+        if ($expression instanceof Ternary) {
+            $condition = $this->render($expression->condition, self::PREC_TERNARY, 'none');
+            $middle = $expression->ifTrue === null ? '' : ' ' . $this->render($expression->ifTrue, self::PREC_TERNARY, 'none') . ' ';
+            $fallback = $this->render($expression->ifFalse, self::PREC_TERNARY, 'none');
+
+            return $condition . ' ?' . $middle . ': ' . $fallback;
         }
         if ($expression instanceof Binary) {
             return $this->binary($expression);
@@ -172,6 +186,9 @@ final class ExpressionRenderer
 
     private function precedence(Expression $expression): int
     {
+        if ($expression instanceof Ternary) {
+            return self::PREC_TERNARY;
+        }
         if ($expression instanceof Binary) {
             return self::BINARY[$expression->operator][0] ?? self::PREC_ASSIGN;
         }

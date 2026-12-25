@@ -129,14 +129,19 @@ final class Reconstructor
 
         $pairs = $graph->shortCircuits ?: ShortCircuit::pairs($opArray, $graph);
         $continuations = [];
-        foreach ($pairs as $jump => $bool) {
-            $continuations[$jump + 1] = $continuations[$bool + 1] = true;
+        $trueEnds = [];
+        foreach ($pairs as $jump => $end) {
+            $continuations[$jump + 1] = $continuations[$end + 1] = true;
+            if ($opArray->instruction($jump)->opcode === 'JMP') {
+                $trueEnds[$jump - 1] = $end;
+            }
         }
 
         $lastRead = $pairs === [] ? [] : $this->lastTemporaryReads($opArray);
         $blocks = [];
         $this->diagnostics = [];
         $operands = [];
+        $trueValues = [];
         foreach ($graph->blocks as $block) {
             if (!isset($continuations[$block->start])) {
                 $this->defined = $this->pending = $this->calls = [];
@@ -152,20 +157,22 @@ final class Reconstructor
                     continue;
                 }
                 $before = count($this->roots);
-                if (isset($pairs[$index])) {
+                if (isset($trueEnds[$index])) {
+                    $trueValues[$trueEnds[$index]] = $this->armValue($opArray, $instruction);
+                    $this->defined = [];
+                    $this->skipIndex = $index + 1;
+                } elseif (isset($pairs[$index])) {
                     $left = $this->value($opArray, $instruction, $instruction->op1);
-                    // Only the resulting boolean escapes the conditional right operand.
+                    // Only the combined expression escapes the conditional arms.
                     $operands[$pairs[$index]] = [$instruction, $left, $this->defined, $this->pending, $this->calls];
                     $this->defined = $this->pending = $this->calls = [];
                 } elseif (isset($operands[$index])) {
-                    $right = $this->value($opArray, $instruction, $instruction->op1);
-                    if ($this->pending !== [] || $this->calls !== []) {
-                        throw new ExpressionException('Incomplete short-circuit operand at opline ' . $index);
-                    }
+                    $right = $this->armValue($opArray, $instruction);
                     [$jump, $left, $this->defined, $this->pending, $this->calls] = $operands[$index];
                     unset($operands[$index]);
                     $used = ($lastRead[$instruction->result->index] ?? -1) > $index;
-                    $this->logical($instruction, $jump, $left, $right, $used);
+                    $this->conditional($instruction, $jump, $left, $trueValues[$index] ?? null, $right, $used);
+                    unset($trueValues[$index]);
                 } else {
                     $this->instruction($opArray, $instruction);
                 }
@@ -204,34 +211,46 @@ final class Reconstructor
         return $reads;
     }
 
-    private function logical(
-        Instruction $bool,
+    private function armValue(OpArray $opArray, Instruction $instruction): Expression
+    {
+        $value = $this->value($opArray, $instruction, $instruction->op1);
+        if ($this->pending !== [] || $this->calls !== []) {
+            throw new ExpressionException('Incomplete conditional operand at opline ' . $instruction->index);
+        }
+
+        return $value;
+    }
+
+    private function conditional(
+        Instruction $end,
         Instruction $jump,
         Expression $left,
+        ?Expression $ifTrue,
         Expression $right,
         bool $used,
     ): void {
-        $binary = new Binary(
-            $jump->index,
-            $jump->line,
-            $jump->opcode === 'JMPZ_EX' ? '&&' : '||',
-            $left,
-            $right,
-        );
+        $expression = match ($jump->opcode) {
+            'JMPZ', 'JMP_SET' => new Ternary($jump->index, $jump->line, $left, $ifTrue, $right),
+            'COALESCE' => new Binary($jump->index, $jump->line, '??', $left, $right),
+            'JMPZ_EX' => new Binary($jump->index, $jump->line, '&&', $left, $right),
+            'JMPNZ_EX' => new Binary($jump->index, $jump->line, '||', $left, $right),
+        };
         if ($used) {
-            $this->store($bool, $binary);
+            $this->store($end, $expression);
         } else {
             // Preserve side effects before any following statement in the join.
-            $this->roots[] = $binary;
+            $this->roots[] = $expression;
         }
     }
 
     private function instruction(OpArray $opArray, Instruction $instruction): void
     {
-        if ($instruction->opcode === 'FREE' && $instruction->op1->kind === 'var') {
+        if ($instruction->opcode === 'FREE' && $this->slot($instruction->op1) !== null) {
             $slot = $this->slot($instruction->op1);
-            $created = $this->defined[$slot] ?? null;
-            if ($created instanceof FunctionCall && $created->initOpcode === 'NEW' && in_array($slot, $this->pending, true)) {
+            $value = $this->defined[$slot] ?? null;
+            $standalone = $value instanceof Ternary || ($value instanceof Binary && $value->operator === '??')
+                || ($value instanceof FunctionCall && $value->initOpcode === 'NEW');
+            if ($standalone && in_array($slot, $this->pending, true)) {
                 $this->roots[] = $this->value($opArray, $instruction, $instruction->op1);
 
                 return;
@@ -303,7 +322,13 @@ final class Reconstructor
             'ASSIGN_OP' => $this->assignOp($opArray, $instruction),
             'FETCH_THIS' => $this->store($instruction, new ThisReference($instruction->index, $instruction->line)),
             'ASSIGN_OBJ' => $this->assignObject($opArray, $instruction),
-            'FETCH_OBJ_R', 'FETCH_OBJ_W' => $this->fetchObject($opArray, $instruction),
+            'FETCH_DIM_IS' => $this->store($instruction, new DimensionFetch(
+                $instruction->index,
+                $instruction->line,
+                $this->value($opArray, $instruction, $instruction->op1),
+                $this->value($opArray, $instruction, $instruction->op2),
+            )),
+            'FETCH_OBJ_R', 'FETCH_OBJ_W', 'FETCH_OBJ_IS' => $this->fetchObject($opArray, $instruction),
             'RETURN', 'RETURN_BY_REF' => $this->roots[] = new ReturnValue(
                 $instruction->index,
                 $instruction->line,
@@ -410,7 +435,7 @@ final class Reconstructor
 
     private function plainPropertyFetch(Instruction $instruction): bool
     {
-        if ($instruction->opcode === 'FETCH_OBJ_R') {
+        if (in_array($instruction->opcode, ['FETCH_OBJ_R', 'FETCH_OBJ_IS'], true)) {
             return ($instruction->extendedValue & 1) === 0;
         }
 

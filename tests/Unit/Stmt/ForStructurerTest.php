@@ -396,7 +396,8 @@ final class ForStructurerTest extends TestCase
         $this->assertSame([], $this->fors($structured->statements));
         $this->assertAssignment($structured->statements[0], 'n');
         $this->assertAssignment($structured->statements[1], 'i');
-        $this->assertSame('QM_ASSIGN', $this->opcode($this->statementAt($structured->statements, $this->oplineOf($reconstruction, 'QM_ASSIGN'))));
+        $branch = $this->statementAt($structured->statements, $this->oplineOf($reconstruction, 'JMPNZ'));
+        $this->assertSame('??', $branch->instruction->op1->resolved->value->operator);
         $this->assertSame('COALESCE', $this->diagnostic($structured, 'unstructured')->opcode);
         $this->assertStringContainsString('COALESCE', $this->diagnostic($structured, 'unstructured')->reason);
         foreach ($structured->diagnostics as $diagnostic) {

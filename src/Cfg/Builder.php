@@ -51,7 +51,7 @@ final class Builder
         return $graphs;
     }
 
-    /** @param array<int, int> $shortCircuits Validated jump to BOOL pairs for source generation. */
+    /** @param array<int, int> $shortCircuits Validated expression jumps and result oplines for source generation. */
     public function build(OpArray $opArray, array $shortCircuits = []): Graph
     {
         $count = $opArray->instructionCount();

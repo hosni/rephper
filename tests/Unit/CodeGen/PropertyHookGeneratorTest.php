@@ -1203,7 +1203,7 @@ PHP;
     {
         $this->assertGenerationFails(
             $this->document('PHP/8.4/PropertyHookParentUnsupported.json'),
-            'property hook NullChild::$value::set: INIT_PARENT_PROPERTY_HOOK_CALL at opline 1, line 31: parent property hook call does not finish in this block',
+            'property hook MatchChild::$value::set: INIT_PARENT_PROPERTY_HOOK_CALL at opline 1, line 47: parent property hook call was interrupted by MATCH',
         );
     }
 

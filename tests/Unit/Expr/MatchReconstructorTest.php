@@ -19,9 +19,12 @@ use Rephper\Expr\MatchReconstructor;
 use Rephper\Expr\Opaque;
 use Rephper\Expr\Reconstructor as ExpressionReconstructor;
 use Rephper\Expr\ReturnValue;
+use Rephper\Expr\ShortCircuit;
+use Rephper\Expr\Ternary;
 use Rephper\Expr\Unary;
 use Rephper\Expr\VariableRead;
 use Rephper\Ir\Document;
+use Rephper\Ir\Instruction;
 use Rephper\Ir\OpArray;
 use Rephper\Ir\Reader;
 use Rephper\Stmt\ConditionalStructurer;
@@ -300,6 +303,31 @@ final class MatchReconstructorTest extends TestCase
         $this->assertNotSame([], $this->opcodes($structured, 'MATCH_ERROR'));
         $this->assertSame([], $this->throws($structured));
         $this->assertNotSame([], $this->literals($expressions, 'yes'));
+    }
+
+    public function testTernaryInsideMatchRequiresOneSharedResultSlot(): void
+    {
+        $opArray = $this->opArray('boolArms');
+        $builder = new Builder();
+        $pairs = ShortCircuit::pairs($opArray, $builder->build($opArray));
+        $this->assertSame([7 => 10, 9 => 10], $pairs);
+
+        $instructions = $opArray->instructions;
+        $falseArm = $instructions[10];
+        $instructions[10] = new Instruction(
+            $falseArm->index,
+            $falseArm->opcode,
+            $falseArm->opcodeNumber,
+            $falseArm->line,
+            $falseArm->op1,
+            $falseArm->op2,
+            $instructions[6]->result,
+            $falseArm->extendedValue,
+            $falseArm->jumpTarget,
+            $falseArm->extra,
+        );
+        $changed = $opArray->withInstructions($instructions);
+        $this->assertSame([], ShortCircuit::pairs($changed, $builder->build($changed)));
     }
 
     public function testAmbiguousMatchesDoNotProduceAPartialExpression(): void
@@ -594,7 +622,13 @@ final class MatchReconstructorTest extends TestCase
             if ($expression instanceof Literal && $expression->value === $value) {
                 $found[] = $expression->value;
             }
-            if ($expression instanceof Binary) {
+            if ($expression instanceof Ternary) {
+                $walk($expression->condition);
+                if ($expression->ifTrue !== null) {
+                    $walk($expression->ifTrue);
+                }
+                $walk($expression->ifFalse);
+            } elseif ($expression instanceof Binary) {
                 $walk($expression->left);
                 $walk($expression->right);
             } elseif ($expression instanceof Unary) {

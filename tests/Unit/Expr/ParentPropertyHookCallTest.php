@@ -106,13 +106,15 @@ final class ParentPropertyHookCallTest extends TestCase
     public function testParentSetKeepsShortCircuitArgument(): void
     {
         $document = $this->document('PHP/8.4/PropertyHookParentUnsupported.json');
-        $opArray = $this->opArray($document, 'AndChild', '$value::set');
-        $result = (new Reconstructor())->reconstruct($opArray, (new Builder())->build($opArray));
-        $this->assertSame([], $result->diagnostics);
-        $call = $result->blockStartingAt(4)->expressions[0]->value;
-        $this->assertInstanceOf(ParentPropertyHookCall::class, $call);
-        $this->assertInstanceOf(Binary::class, $call->arguments[0]->value);
-        $this->assertSame('&&', $call->arguments[0]->value->operator);
+        foreach (['AndChild' => '&&', 'NullChild' => '??'] as $class => $operator) {
+            $opArray = $this->opArray($document, $class, '$value::set');
+            $result = (new Reconstructor())->reconstruct($opArray, (new Builder())->build($opArray));
+            $this->assertSame([], $result->diagnostics);
+            $call = $result->blockStartingAt(4)->expressions[0]->value;
+            $this->assertInstanceOf(ParentPropertyHookCall::class, $call);
+            $this->assertInstanceOf(Binary::class, $call->arguments[0]->value);
+            $this->assertSame($operator, $call->arguments[0]->value->operator);
+        }
     }
 
     public function testUnsupportedParentHookSequencesFailClosed(): void
@@ -122,7 +124,6 @@ final class ParentPropertyHookCallTest extends TestCase
         $this->assertTrue(FixtureSets::releaseIsSupported($version['stdout']), 'Unsupported PHP ' . $version['stdout']);
 
         $expected = [
-            'NullChild' => 'parent property hook call does not finish in this block',
             'MatchChild' => 'parent property hook call was interrupted by MATCH',
             'OtherChild' => 'parent property hook call was interrupted by CHECK_FUNC_ARG',
         ];

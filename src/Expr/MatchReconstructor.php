@@ -883,6 +883,16 @@ final class MatchReconstructor
 
             return $match;
         }
+        if ($expression instanceof Ternary) {
+            $condition = $this->replaceSlot($expression->condition, $kind, $index, $match, $count);
+            $yes = $expression->ifTrue === null ? null : $this->replaceSlot($expression->ifTrue, $kind, $index, $match, $count);
+            $no = $this->replaceSlot($expression->ifFalse, $kind, $index, $match, $count);
+            if ($condition === $expression->condition && $yes === $expression->ifTrue && $no === $expression->ifFalse) {
+                return $expression;
+            }
+
+            return new Ternary($expression->opline, $expression->line, $condition, $yes, $no);
+        }
         if ($expression instanceof Binary) {
             $left = $this->replaceSlot($expression->left, $kind, $index, $match, $count);
             $right = $this->replaceSlot($expression->right, $kind, $index, $match, $count);
@@ -1098,6 +1108,16 @@ final class MatchReconstructor
 
             return $to;
         }
+        if ($expression instanceof Ternary) {
+            $condition = $this->replaceObject($expression->condition, $from, $to, $count);
+            $yes = $expression->ifTrue === null ? null : $this->replaceObject($expression->ifTrue, $from, $to, $count);
+            $no = $this->replaceObject($expression->ifFalse, $from, $to, $count);
+            if ($condition === $expression->condition && $yes === $expression->ifTrue && $no === $expression->ifFalse) {
+                return $expression;
+            }
+
+            return new Ternary($expression->opline, $expression->line, $condition, $yes, $no);
+        }
         if ($expression instanceof Binary) {
             $left = $this->replaceObject($expression->left, $from, $to, $count);
             $right = $this->replaceObject($expression->right, $from, $to, $count);
@@ -1296,6 +1316,11 @@ final class MatchReconstructor
      */
     private function children(Expression $expression): array
     {
+        if ($expression instanceof Ternary) {
+            return $expression->ifTrue === null
+                ? [$expression->condition, $expression->ifFalse]
+                : [$expression->condition, $expression->ifTrue, $expression->ifFalse];
+        }
         if ($expression instanceof Binary) {
             return [$expression->left, $expression->right];
         }
