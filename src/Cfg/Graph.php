@@ -8,7 +8,7 @@ final class Graph
 {
     /**
      * @param list<Block> $blocks
-     * @param array<int, int> $shortCircuits Folded jump oplines mapped to their final result oplines.
+     * @param array<int, int> $shortCircuits Folded jump oplines mapped to the last instructions of their expressions.
      */
     public function __construct(
         public readonly int $opArrayId,

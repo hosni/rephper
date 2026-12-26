@@ -446,9 +446,9 @@ Each block has an ordered list of expressions. Value opcodes such as `ADD` and t
 | --- | --- |
 | `Literal` | The IR literal type and value. Numbers, strings, booleans, and null stay distinct. An array keeps `value` null and stores `elements` in source order. `binary` is set for a non-UTF-8 string. |
 | `VariableRead` | A compiled variable name. Temporary slot numbers are not variable names. |
-| `Binary` | `+`, `-`, `*`, `/`, `%`, `.`, `===`, `!==`, `==`, `!=`, `<`, `<=`, `&&`, `||`, `??`, with the operands in the order the opcode uses. |
+| `Binary` | `+`, `-`, `*`, `/`, `%`, `.`, `===`, `!==`, `==`, `!=`, `<`, `<=`, `&&`, `||`, `??`, `??=`, with the operands in the order the opcode uses. |
 | `Ternary` | The condition and both arms. A missing true arm represents `$value ?: $fallback`. |
-| `DimensionFetch` | The container and key of an offset read by `FETCH_DIM_IS`. |
+| `DimensionFetch` | The container and key of an offset read by `FETCH_DIM_IS` or by `FETCH_DIM_R` in a nullsafe chain. |
 | `Unary` | `!` for `BOOL_NOT`, `~` for `BW_NOT`, and `bool` for `BOOL`. |
 | `Assignment` | A write to a compiled variable. `operator` is null for `=`. `+` means `+=`, from `ASSIGN_OP`'s `extended_value`. |
 | `ReturnValue` | The returned value. A `return;` is a return of the null literal the compiler emitted. |
@@ -471,6 +471,10 @@ These compiled forms are easy to misread as source syntax:
 - `$a && $b` and `$a || $b` are `JMPZ_EX` or `JMPNZ_EX` plus `BOOL` in later blocks. The jump skips the right operand and targets the instruction immediately after `BOOL`. Both instructions must write the same temporary. The right operand and join must have no extra incoming paths or handler boundaries. Nested pairs are recognized from the inside out.
 
 A full ternary uses `JMPZ` to select between two arms. Each ends in a `QM_ASSIGN` to the same temporary, and a `JMP` after the true arm skips the false arm. The shorthand `?:` uses `JMP_SET` and evaluates its left operand once. The null coalescing operator `??` uses `COALESCE` and preserves false, zero, and empty strings. Its left operand can include a property or array offset, as in `$obj->name ?? $items['name'] ?? 'unknown'`. The renderer parenthesizes nested ternaries and respects the right associativity of `??`.
+
+A nullsafe chain such as `lookup()?->child?->read($argument)` has a `JMP_NULL` before each guarded access. The guards must use the same receivers as the following accesses and agree on the result slot and exit. Rephper preserves ordinary `->` inside the chain. PHP skips the remaining accesses and arguments when a guarded receiver is null.
+
+For `??=`, the fallback must write to the same target that `COALESCE` tested. Rephper recognizes a variable, a named property on a variable or `$this`, and a single array offset with an integer, string, or variable key. A fallback that writes a different variable stays explicit, as in `$a ?? ($b = 1)`. Nested write targets and keys computed by function calls remain unsupported.
 
 The expression pass saves the left operand and any open call frames while it reconstructs the right operand. Only the combined expression leaves that region. An unused logical expression still becomes a statement so that calls and assignments run in order. For source generation, `OpArrayPipeline` folds the verified branches before analyzing loops and conditionals. The `graph` command continues to show the original edges.
 
@@ -513,7 +517,7 @@ The init instruction's `extended_value` is the number of positional arguments wh
 
 Each nested call has its own frame. Method calls use the result slot of the executor. A constructor uses the object slot written by `NEW`. A following `FREE` turns an unused object into a standalone `new Example();` statement. Chained calls keep their receiver, as in `(new Box($n))->read()`. Incomplete frames and incompatible executors produce opaque instructions and diagnostics.
 
-An implicit receiver means `$this`. The exporter prints it as `THIS` and writes the operand kind `this`. The reader also accepts older dumps with an unused receiver. An unused method name on a static call means `__construct`, as in `parent::__construct($n)`. Relative class operands retain `self`, `parent`, or `static`. A matching `FETCH_CLASS` supplies a dynamic class expression. A variable method name renders as `$object->{$method}()`. Computed arguments can use `SEND_VAR_NO_REF_EX`. For member calls, the sequence `CHECK_FUNC_ARG`, `FETCH_OBJ_FUNC_ARG`, `SEND_FUNC_ARG` preserves a named property argument so PHP can determine reference passing at runtime.
+An implicit receiver means `$this`. The exporter prints it as `THIS` and writes the operand kind `this`. The reader also accepts older dumps with an unused receiver. An unused method name on a static call means `__construct`, as in `parent::__construct($n)`. Relative class operands retain `self`, `parent`, or `static`. A matching `FETCH_CLASS` supplies a dynamic class expression. A variable method name renders as `$object->{$method}()`. Computed arguments can use `SEND_VAR_NO_REF_EX`. For named function and member calls, the sequence `CHECK_FUNC_ARG`, `FETCH_OBJ_FUNC_ARG`, `SEND_FUNC_ARG` preserves a named property argument so PHP can determine reference passing at runtime.
 
 `INIT_PARENT_PROPERTY_HOOK_CALL` is a separate frame on the same call stack. It is not a method call and not a static call. op1 is the property name. op2 is the hook kind: the exporter omits 0, which is get, and 1 is set. `extended_value` is the positional argument count. The frame accepts the same value sends as a named call, plus `SEND_VAR_NO_REF_EX`, which is the send PHP 8.4 uses for a computed argument such as `abs($value)`. It closes on `DO_FCALL`. The result expression is stored in that instruction's result slot, so it can be an operand of a later expression in the same block. Several parent-hook calls in one expression stay separate frames. A nested named call, such as the argument `abs($value)`, keeps its own frame. Arguments such as `$value && 1` and `$value ?? 1` keep the enclosing call frame. `match` and `SEND_FUNC_ARG` (`parent::$value::set($this->other)`) do not form a parent-hook expression. Those instructions stay opaque and generation fails. PHP 8.4.27 also rejects a parent-hook call outside the hook of the same property, so a method body cannot contain one.
 
@@ -1022,7 +1026,7 @@ Linting one file does not compile files it would include at runtime, and it does
 ## Roadmap
 
 - Anonymous classes and imports in a generated file. Ordinary classes, interfaces, traits, enums, property hooks, top-level functions, and namespace regions are already generated from the IR. `parent::$property::get()` and `parent::$property::set()` are reconstructed. Original `use` aliases are not stored, so they are not reconstructed. `try` / `catch`, `try` / `finally`, and `try` / `catch` / `finally` are already a `TryStatement`. Empty catch clauses on one line stay unstructured when they cannot be told apart from one empty union. Natural loops, `while`, `do-while`, `for`, `foreach`, and jump-table `switch` are already structured from the control-flow graph. A jump-table `match` is already one expression. A comparison-chain switch stays nested conditionals. A comparison-chain `match` stays in its original instructions. A `foreach` value that is not one compiled variable stays unstructured. `if` / `elseif` / `else` is already structured from it, including inside those regions.
-- Nullsafe chains (`?->`) and coalescing assignments (`??=`). Dynamic function calls and first-class callables are still separate instructions.
+- Dynamic function calls and first-class callables.
 - More PHP versions, each with its own compatibility directory and expected dumps.
 - More operating systems, as extra `os` matrix entries once the build has been verified there.
 - Inspecting a directory of source files without executing the application.

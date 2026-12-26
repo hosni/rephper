@@ -144,6 +144,58 @@ PHP;
         $this->assertStringContainsString('$a && $b ? ($left ? mark(3) : mark(4))', $generated);
     }
 
+    public function testNullsafeChainsAndCoalescingWritesPreserveSideEffects(): void
+    {
+        $source = <<<'PHP'
+<?php
+function inspectNode($node, $other)
+{
+    $node?->child?->record(mark(1));
+    $item = $node?->child?->items['key'];
+    $value = lookup($node)?->child?->read($other?->value, mark(2)) ?? mark(3);
+    return $node ? $node?->child->value ?? $value : $item;
+}
+
+function fill($a, $b, $items, $obj, $key)
+{
+    $a ??= $b ??= mark(4);
+    $items['fixed'] ??= mark(5);
+    $items[$key] ??= mark(6);
+    $obj->value ??= mark(7);
+    $other = $a ?? ($b = mark(8));
+    return report($a, $b, $items, $obj->value, $other);
+}
+PHP;
+        $runner = <<<'PHP'
+class Node
+{
+    public $items = ['key' => 10];
+    public $value = 11;
+    public $child;
+    public function record($x) { echo 'record', $x; }
+    public function read($x, $y) { echo 'read', $x; return $y; }
+}
+function lookup($node) { echo 'lookup'; return $node; }
+function mark($n) { echo 'mark', $n; return $n; }
+function report(...$args) { return $args; }
+$node = new Node();
+var_dump(inspectNode(null, null), inspectNode($node, null));
+$node->child = new Node();
+var_dump(inspectNode($node, null), inspectNode($node, $node));
+foreach ([null, 0, false, '', 42] as $v) {
+    var_dump(fill($v, null, ['fixed' => $v], (object) ['value' => $v], 'key'));
+}
+var_dump(fill(null, false, [], new stdClass(), 'fixed'));
+PHP;
+        $generated = $this->roundTrip($source, $runner);
+        $this->assertStringContainsString('lookup($node)?->child?->read($other?->value, mark(2))', $generated);
+        $this->assertStringContainsString('$node?->child->value ?? $value', $generated);
+        $this->assertStringContainsString('$a ??= $b ??= mark(4);', $generated);
+        $this->assertStringContainsString('$items[$key] ??= mark(6);', $generated);
+        $this->assertStringContainsString('$obj->value ??= mark(7);', $generated);
+        $this->assertStringContainsString('$a ?? ($b = mark(8))', $generated);
+    }
+
     private function roundTrip(string $source, string $runner): string
     {
         $php = getenv('REPHPER_PHP') ?: PHP_BINARY;

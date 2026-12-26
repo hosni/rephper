@@ -883,6 +883,21 @@ final class MatchReconstructor
 
             return $match;
         }
+        if ($expression instanceof PropertyFetch && $expression->receiver !== null) {
+            $receiver = $this->replaceSlot($expression->receiver, $kind, $index, $match, $count);
+
+            return $receiver === $expression->receiver ? $expression : new PropertyFetch(
+                $expression->opline, $expression->line, $expression->property, $receiver, $expression->nullsafe,
+            );
+        }
+        if ($expression instanceof DimensionFetch) {
+            $container = $this->replaceSlot($expression->container, $kind, $index, $match, $count);
+            $key = $this->replaceSlot($expression->key, $kind, $index, $match, $count);
+
+            return $container === $expression->container && $key === $expression->key
+                ? $expression
+                : new DimensionFetch($expression->opline, $expression->line, $container, $key);
+        }
         if ($expression instanceof Ternary) {
             $condition = $this->replaceSlot($expression->condition, $kind, $index, $match, $count);
             $yes = $expression->ifTrue === null ? null : $this->replaceSlot($expression->ifTrue, $kind, $index, $match, $count);
@@ -974,6 +989,7 @@ final class MatchReconstructor
                 $expression->executeExtendedValue,
                 $expression->checksUndefinedArguments,
                 $receiver,
+                $expression->nullsafe,
             );
         }
         if ($expression instanceof ParentPropertyHookCall) {
@@ -1108,6 +1124,21 @@ final class MatchReconstructor
 
             return $to;
         }
+        if ($expression instanceof PropertyFetch && $expression->receiver !== null) {
+            $receiver = $this->replaceObject($expression->receiver, $from, $to, $count);
+
+            return $receiver === $expression->receiver ? $expression : new PropertyFetch(
+                $expression->opline, $expression->line, $expression->property, $receiver, $expression->nullsafe,
+            );
+        }
+        if ($expression instanceof DimensionFetch) {
+            $container = $this->replaceObject($expression->container, $from, $to, $count);
+            $key = $this->replaceObject($expression->key, $from, $to, $count);
+
+            return $container === $expression->container && $key === $expression->key
+                ? $expression
+                : new DimensionFetch($expression->opline, $expression->line, $container, $key);
+        }
         if ($expression instanceof Ternary) {
             $condition = $this->replaceObject($expression->condition, $from, $to, $count);
             $yes = $expression->ifTrue === null ? null : $this->replaceObject($expression->ifTrue, $from, $to, $count);
@@ -1194,6 +1225,7 @@ final class MatchReconstructor
                 $expression->executeExtendedValue,
                 $expression->checksUndefinedArguments,
                 $receiver,
+                $expression->nullsafe,
             );
         }
         if ($expression instanceof ParentPropertyHookCall) {
@@ -1316,6 +1348,12 @@ final class MatchReconstructor
      */
     private function children(Expression $expression): array
     {
+        if ($expression instanceof PropertyFetch && $expression->receiver !== null) {
+            return [$expression->receiver];
+        }
+        if ($expression instanceof DimensionFetch) {
+            return [$expression->container, $expression->key];
+        }
         if ($expression instanceof Ternary) {
             return $expression->ifTrue === null
                 ? [$expression->condition, $expression->ifFalse]

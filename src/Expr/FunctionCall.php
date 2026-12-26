@@ -29,6 +29,7 @@ final class FunctionCall extends Expression
         public readonly int $executeExtendedValue,
         public readonly bool $checksUndefinedArguments,
         public readonly string|Expression|null $receiver = null,
+        public readonly bool $nullsafe = false,
     ) {
         parent::__construct($opline, $line);
     }

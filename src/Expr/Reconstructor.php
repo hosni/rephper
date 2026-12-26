@@ -117,6 +117,9 @@ final class Reconstructor
 
     private string $blockId = '';
 
+    /** @var array<int, true> Guarded property and method access oplines. */
+    private array $nullsafe = [];
+
     private int $skipIndex = -1;
 
     public function reconstruct(OpArray $opArray, Graph $graph): Reconstruction
@@ -128,11 +131,24 @@ final class Reconstructor
         }
 
         $pairs = $graph->shortCircuits ?: ShortCircuit::pairs($opArray, $graph);
+        $this->nullsafe = [];
         $continuations = [];
         $trueEnds = [];
+        $writes = [];
+        $assignments = [];
+        $guardedUntil = -1;
         foreach ($pairs as $jump => $end) {
             $continuations[$jump + 1] = $continuations[$end + 1] = true;
-            if ($opArray->instruction($jump)->opcode === 'JMP') {
+            $branch = $opArray->instruction($jump);
+            if ($branch->opcode === 'COALESCE') {
+                $write = CoalescingWrite::find($opArray, $branch, $end);
+                if ($write !== null) {
+                    $writes[$write] = true;
+                    $assignments[$end] = true;
+                }
+            } elseif ($branch->opcode === 'JMP_NULL') {
+                $this->nullsafe[$jump + 1] = true;
+            } elseif ($branch->opcode === 'JMP') {
                 $trueEnds[$jump - 1] = $end;
             }
         }
@@ -156,8 +172,24 @@ final class Reconstructor
                     $this->skipIndex = -1;
                     continue;
                 }
+                if ($instruction->opcode === 'JMP_NULL' && isset($pairs[$index])) {
+                    // The guarded access reads the receiver, exactly once.
+                    $guardedUntil = max($guardedUntil, $pairs[$index]);
+                    continue;
+                }
                 $before = count($this->roots);
-                if (isset($trueEnds[$index])) {
+                if (isset($writes[$index])) {
+                    if ($instruction->opcode === 'ASSIGN') {
+                        $value = $this->value($opArray, $instruction, $instruction->op2);
+                    } else {
+                        $data = $opArray->instruction($index + 1);
+                        $value = $this->value($opArray, $data, $data->op1);
+                        $this->skipIndex = $data->index;
+                    }
+                    $this->store($instruction, $value);
+                } elseif ($index <= $guardedUntil && $instruction->opcode === 'FETCH_DIM_R') {
+                    $this->fetchDimension($opArray, $instruction);
+                } elseif (isset($trueEnds[$index])) {
                     $trueValues[$trueEnds[$index]] = $this->armValue($opArray, $instruction);
                     $this->defined = [];
                     $this->skipIndex = $index + 1;
@@ -171,12 +203,14 @@ final class Reconstructor
                     [$jump, $left, $this->defined, $this->pending, $this->calls] = $operands[$index];
                     unset($operands[$index]);
                     $used = ($lastRead[$instruction->result->index] ?? -1) > $index;
-                    $this->conditional($instruction, $jump, $left, $trueValues[$index] ?? null, $right, $used);
+                    $this->conditional(
+                        $instruction, $jump, $left, $trueValues[$index] ?? null, $right, $used, isset($assignments[$index]),
+                    );
                     unset($trueValues[$index]);
                 } else {
                     $this->instruction($opArray, $instruction);
                 }
-                if ($operands !== [] && count($this->roots) !== $before) {
+                if (($operands !== [] || $index < $guardedUntil) && count($this->roots) !== $before) {
                     throw new ExpressionException('Unexpected statement inside short-circuit operand at opline ' . $index);
                 }
             }
@@ -228,10 +262,11 @@ final class Reconstructor
         ?Expression $ifTrue,
         Expression $right,
         bool $used,
+        bool $assignment,
     ): void {
         $expression = match ($jump->opcode) {
             'JMPZ', 'JMP_SET' => new Ternary($jump->index, $jump->line, $left, $ifTrue, $right),
-            'COALESCE' => new Binary($jump->index, $jump->line, '??', $left, $right),
+            'COALESCE' => new Binary($jump->index, $jump->line, $assignment ? '??=' : '??', $left, $right),
             'JMPZ_EX' => new Binary($jump->index, $jump->line, '&&', $left, $right),
             'JMPNZ_EX' => new Binary($jump->index, $jump->line, '||', $left, $right),
         };
@@ -248,7 +283,10 @@ final class Reconstructor
         if ($instruction->opcode === 'FREE' && $this->slot($instruction->op1) !== null) {
             $slot = $this->slot($instruction->op1);
             $value = $this->defined[$slot] ?? null;
-            $standalone = $value instanceof Ternary || ($value instanceof Binary && $value->operator === '??')
+            $standalone = $value instanceof PropertyFetch
+                || $value instanceof DimensionFetch
+                || $value instanceof Ternary
+                || ($value instanceof Binary && in_array($value->operator, ['??', '??='], true))
                 || ($value instanceof FunctionCall && $value->initOpcode === 'NEW');
             if ($standalone && in_array($slot, $this->pending, true)) {
                 $this->roots[] = $this->value($opArray, $instruction, $instruction->op1);
@@ -322,12 +360,7 @@ final class Reconstructor
             'ASSIGN_OP' => $this->assignOp($opArray, $instruction),
             'FETCH_THIS' => $this->store($instruction, new ThisReference($instruction->index, $instruction->line)),
             'ASSIGN_OBJ' => $this->assignObject($opArray, $instruction),
-            'FETCH_DIM_IS' => $this->store($instruction, new DimensionFetch(
-                $instruction->index,
-                $instruction->line,
-                $this->value($opArray, $instruction, $instruction->op1),
-                $this->value($opArray, $instruction, $instruction->op2),
-            )),
+            'FETCH_DIM_IS' => $this->fetchDimension($opArray, $instruction),
             'FETCH_OBJ_R', 'FETCH_OBJ_W', 'FETCH_OBJ_IS' => $this->fetchObject($opArray, $instruction),
             'RETURN', 'RETURN_BY_REF' => $this->roots[] = new ReturnValue(
                 $instruction->index,
@@ -400,6 +433,16 @@ final class Reconstructor
         ));
     }
 
+    private function fetchDimension(OpArray $opArray, Instruction $instruction): void
+    {
+        $this->store($instruction, new DimensionFetch(
+            $instruction->index,
+            $instruction->line,
+            $this->value($opArray, $instruction, $instruction->op1),
+            $this->value($opArray, $instruction, $instruction->op2),
+        ));
+    }
+
     private function fetchObject(OpArray $opArray, Instruction $instruction): void
     {
         // extended_value is a runtime-cache byte offset. The low bits are fetch
@@ -407,7 +450,7 @@ final class Reconstructor
         // property in the same op array has a non-zero cache slot and is still
         // `$this->name`. A by-reference read, including `&get`, is FETCH_OBJ_W
         // with only the reference flag. A dimension write is a different expression.
-        $variable = $instruction->op1->kind === 'cv' && $instruction->opcode !== 'FETCH_OBJ_W';
+        $variable = in_array($instruction->op1->kind, ['cv', 'tmp', 'var'], true) && $instruction->opcode !== 'FETCH_OBJ_W';
         if ((!$variable && $instruction->op1->kind !== 'this') || !$this->plainPropertyFetch($instruction)) {
             $this->opaque($opArray, $instruction, 'unsupported object property read');
 
@@ -430,6 +473,7 @@ final class Reconstructor
             $instruction->line,
             $name,
             $variable ? $this->value($opArray, $instruction, $instruction->op1) : null,
+            isset($this->nullsafe[$instruction->index]),
         ));
     }
 
@@ -596,7 +640,7 @@ final class Reconstructor
         $index = array_key_last($this->calls);
         $fetch = $opArray->instruction($check->index + 1);
         $send = $opArray->instruction($check->index + 2);
-        if ($this->calls[$index]['kind'] !== 'member' || $fetch?->opcode !== 'FETCH_OBJ_FUNC_ARG'
+        if (!in_array($this->calls[$index]['kind'], ['member', 'named'], true) || $fetch?->opcode !== 'FETCH_OBJ_FUNC_ARG'
             || $send?->opcode !== 'SEND_FUNC_ARG' || $fetch->result->kind !== 'var'
             || $this->slot($fetch->result) !== $this->slot($send->op1)
             || $check->op2->kind !== $send->op2->kind || $check->op2->value !== $send->op2->value
@@ -795,6 +839,7 @@ final class Reconstructor
             $instruction->extendedValue,
             $frame['checksUndefinedArguments'],
             $frame['receiver'],
+            isset($this->nullsafe[$frame['init']->index]),
         ));
     }
 

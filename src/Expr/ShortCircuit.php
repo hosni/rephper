@@ -11,7 +11,7 @@ use Rephper\Ir\OpArray;
 final class ShortCircuit
 {
     /**
-     * Map internal jumps to the final BOOL or QM_ASSIGN. A full ternary
+     * Map internal jumps to the last instruction of each expression. A full ternary
      * includes both its JMPZ and the JMP that skips the false arm.
      * Walk backwards so a nested expression can be skipped as one unit.
      *
@@ -30,6 +30,17 @@ final class ShortCircuit
         for ($i = count($blocks) - 3; $i >= 0; --$i) {
             $head = $blocks[$i];
             $jump = $opArray->instruction($head->end - 1);
+            if ($jump?->opcode === 'JMP_NULL') {
+                $chain = self::nullsafeChain($blocks, $i, $labels, $joins);
+                if ($chain !== null) {
+                    [$guards, $exit] = $chain;
+                    foreach ($guards as $guard) {
+                        $pairs[$guard] = $blocks[$exit]->start - 1;
+                    }
+                    $joins[$jump->index] = $exit;
+                }
+                continue;
+            }
             $finish = match ($jump?->opcode) {
                 'JMPZ_EX', 'JMPNZ_EX' => 'BOOL',
                 'COALESCE', 'JMP_SET', 'JMPZ' => 'QM_ASSIGN',
@@ -86,6 +97,62 @@ final class ShortCircuit
         }
 
         return $pairs;
+    }
+
+    /**
+     * Guards on the same chain skip to one exit and write the final result.
+     * Independent expressions in method arguments have their own exits.
+     *
+     * @param list<Block> $blocks
+     * @param array<int, true> $labels
+     * @param array<int, int> $joins
+     * @return array{list<int>, int}|null
+     */
+    private static function nullsafeChain(array $blocks, int $index, array $labels, array $joins): ?array
+    {
+        $guards = [];
+        $predecessors = [];
+        $first = $blocks[$index];
+        $start = $first->instructions[array_key_last($first->instructions)];
+        $target = $start->op2->target;
+        if ($target <= $first->end || !in_array($start->result->kind, ['var', 'tmp'], true)) {
+            return null;
+        }
+        do {
+            $head = $blocks[$index];
+            $guard = $head->instructions[array_key_last($head->instructions)];
+            $access = $blocks[$index + 1]->instructions[0] ?? null;
+            if ($guard->opcode !== 'JMP_NULL' || $guard->op2->target !== $target
+                || !in_array($guard->extendedValue, [0, 4], true)
+                || $guard->result != $start->result || $access?->op1 != $guard->op1
+                || !in_array($access->opcode, ['FETCH_OBJ_R', 'FETCH_OBJ_IS', 'INIT_METHOD_CALL'], true)) {
+                return null;
+            }
+            $guards[] = $guard->index;
+            $predecessors[] = $head->id;
+            $index = self::armEnd($blocks, $index + 1, $head, $labels, $joins);
+            if ($index === null) {
+                return null;
+            }
+            $last = $blocks[$index];
+        } while ($last->end < $target);
+
+        $exit = $blocks[$index + 1] ?? null;
+        $predecessors[] = $last->id;
+        if ($exit === null || $exit->start !== $target || $exit->predecessors !== $predecessors
+            || $exit->exceptionPredecessors !== [] || $exit->exceptions != $first->exceptions || isset($labels[$target])) {
+            return null;
+        }
+        $end = $last->instructions[array_key_last($last->instructions)];
+        $call = in_array($end->opcode, ['DO_FCALL', 'DO_UCALL', 'DO_ICALL'], true);
+        if (!$call && !in_array($end->opcode, ['FETCH_OBJ_R', 'FETCH_OBJ_IS', 'FETCH_DIM_R', 'FETCH_DIM_IS'], true)) {
+            return null;
+        }
+        if ($end->result != $start->result && !($call && $end->result->kind === 'unused')) {
+            return null;
+        }
+
+        return [$guards, $index + 1];
     }
 
     /**

@@ -68,6 +68,7 @@ final class ExpressionRenderer
         '&&' => [20, 'left'],
         '||' => [15, 'left'],
         '??' => [12, 'right'],
+        '??=' => [self::PREC_ASSIGN, 'right'],
     ];
 
     /** @var array<string, int> */
@@ -705,9 +706,7 @@ final class ExpressionRenderer
             );
         }
 
-        $receiver = $expression->receiver === null ? '$this' : $this->render($expression->receiver);
-
-        return $receiver . '->' . $expression->property;
+        return $this->objectTarget($expression) . ($expression->nullsafe ? '?->' : '->') . $expression->property;
     }
 
     private function compound(Assignment $expression): string
@@ -763,7 +762,7 @@ final class ExpressionRenderer
         $name = match ($expression->initOpcode) {
             'NEW' => 'new ' . $this->classTarget($expression),
             'INIT_STATIC_METHOD_CALL' => $this->classTarget($expression) . '::' . $this->methodName($expression),
-            'INIT_METHOD_CALL' => $this->objectTarget($expression) . '->' . $this->methodName($expression),
+            'INIT_METHOD_CALL' => $this->objectTarget($expression) . ($expression->nullsafe ? '?->' : '->') . $this->methodName($expression),
             default => $this->functionName($expression),
         };
         $arguments = [];
@@ -781,7 +780,7 @@ final class ExpressionRenderer
         return $name . '(' . implode(', ', $arguments) . ')';
     }
 
-    private function objectTarget(FunctionCall $call): string
+    private function objectTarget(FunctionCall|PropertyFetch $call): string
     {
         $target = $call->receiver;
         if ($target === null) {
@@ -791,7 +790,7 @@ final class ExpressionRenderer
             throw SourceGenerationException::at('invalid method receiver', $call->opline, $call->line);
         }
         $text = $this->render($target);
-        if ($target instanceof VariableRead || $target instanceof PropertyFetch
+        if ($target instanceof VariableRead || $target instanceof PropertyFetch || $target instanceof DimensionFetch
             || ($target instanceof FunctionCall && $target->initOpcode !== 'NEW')) {
             return $text;
         }

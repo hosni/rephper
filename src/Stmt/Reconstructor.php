@@ -8,11 +8,13 @@ use Rephper\Cfg\Graph;
 use Rephper\Expr\Assignment;
 use Rephper\Expr\Binary;
 use Rephper\Expr\Diagnostic;
+use Rephper\Expr\DimensionFetch;
 use Rephper\Expr\Expression;
 use Rephper\Expr\FunctionCall;
 use Rephper\Expr\ParentPropertyHookCall;
 use Rephper\Expr\Opaque;
 use Rephper\Expr\PropertyAssignment;
+use Rephper\Expr\PropertyFetch;
 use Rephper\Expr\ReturnValue;
 use Rephper\Expr\Ternary;
 use Rephper\Expr\Reconstruction as ExpressionReconstruction;
@@ -90,8 +92,10 @@ final class Reconstructor
     {
         if (
             $expression instanceof Assignment
-            || ($expression instanceof Binary && in_array($expression->operator, ['&&', '||', '??'], true))
+            || ($expression instanceof Binary && in_array($expression->operator, ['&&', '||', '??', '??='], true))
             || $expression instanceof Ternary
+            || $expression instanceof DimensionFetch
+            || $expression instanceof PropertyFetch
             || $expression instanceof PropertyAssignment
             || $expression instanceof FunctionCall
             || $expression instanceof ParentPropertyHookCall
